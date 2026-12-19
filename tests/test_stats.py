@@ -1,0 +1,85 @@
+"""Seam: the statistics functions, checked against statsmodels and the spec."""
+
+import numpy as np
+import pytest
+from statsmodels.stats.contingency_tables import StratifiedTable
+from statsmodels.stats.proportion import (
+    confint_proportions_2indep,
+    proportions_chisquare,
+    proportions_ztest,
+)
+
+from abtest.stats import compare_rates, mantel_haenszel, split_is_uniform, split_test
+
+# Workbook totals: binds and quote starts for each arm.
+OVERALL = dict(control_hits=4137, control_n=112912, variant_hits=4259, variant_n=112856)
+
+
+def test_overall_throughput_matches_the_spec():
+    result = compare_rates(**OVERALL)
+
+    assert result.z == pytest.approx(1.38, abs=0.005)
+    assert result.relative_lift == pytest.approx(0.030, abs=0.0005)
+    assert result.relative_low == pytest.approx(-0.012, abs=0.0005)
+    assert result.relative_high == pytest.approx(0.074, abs=0.0005)
+
+
+def test_rate_comparison_matches_statsmodels():
+    result = compare_rates(**OVERALL)
+
+    hits, sizes = [4259, 4137], [112856, 112912]
+    z, p = proportions_ztest(hits, sizes)
+    low, high = confint_proportions_2indep(
+        4259, 112856, 4137, 112912, method="wald", compare="diff"
+    )
+    ratio_low, ratio_high = confint_proportions_2indep(
+        4259, 112856, 4137, 112912, method="log", compare="ratio"
+    )
+    assert (result.z, result.p_value) == pytest.approx((z, p))
+    assert (result.absolute_low, result.absolute_high) == pytest.approx((low, high))
+    assert (1 + result.relative_low, 1 + result.relative_high) == pytest.approx(
+        (ratio_low, ratio_high)
+    )
+
+
+def test_split_test_matches_statsmodels():
+    result = split_test(control_n=333874, variant_n=330549)
+
+    _, p = proportions_ztest(330549, 333874 + 330549, value=0.5, prop_var=0.5)
+    assert result.p_value == pytest.approx(p)
+    assert result.variant_share == pytest.approx(0.4975, abs=0.0001)
+
+
+CONTROL_N = np.array([1000, 400, 700])
+VARIANT_N = np.array([900, 600, 710])
+
+
+def test_joint_split_test_matches_statsmodels():
+    result = split_is_uniform(CONTROL_N, VARIANT_N)
+
+    chi2, p, _ = proportions_chisquare(VARIANT_N, CONTROL_N + VARIANT_N)
+    assert (result.chi2, result.p_value) == pytest.approx((chi2, p))
+    assert result.degrees_of_freedom == 2
+
+
+def test_mix_adjusted_ratio_matches_statsmodels():
+    control_hits, variant_hits = np.array([50, 8, 21]), np.array([54, 15, 20])
+
+    result = mantel_haenszel(control_hits, CONTROL_N, variant_hits, VARIANT_N)
+
+    tables = [
+        np.array([[vh, vn - vh], [ch, cn - ch]])
+        for ch, cn, vh, vn in zip(control_hits, CONTROL_N, variant_hits, VARIANT_N)
+    ]
+    assert 1 + result.relative_lift == pytest.approx(StratifiedTable(tables).riskratio_pooled)
+
+
+def test_mix_adjustment_removes_a_gap_caused_only_by_mix():
+    # Both arms convert at 10% in one group and 1% in the other, but Variant
+    # has more traffic in the 10% group. The simple gap is positive; the fair one is 0.
+    result = mantel_haenszel(
+        np.array([10, 9]), np.array([100, 900]), np.array([90, 1]), np.array([900, 100])
+    )
+
+    assert result.absolute_lift == pytest.approx(0)
+    assert result.relative_lift == pytest.approx(0)

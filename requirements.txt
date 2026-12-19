@@ -16,6 +16,12 @@ streamlit==1.62.0
 ## tests
 ##############
 pytest==9.2.0
+mypy==2.5.0            # type checking
+
+##############
+## this project (src/abtest)
+##############
+-e .
 
 ######################################
 ## Manage local env
