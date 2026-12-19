@@ -1,5 +1,6 @@
-"""Statistics for comparing two arms. Methods follow decisions D17, D24 and D32."""
+"""Statistics for comparing two arms. Methods follow decisions D17, D24, D32 and D36 to D39."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from math import exp, log, sqrt
 
@@ -8,6 +9,9 @@ from scipy.stats import chi2 as chi2_distribution
 from scipy.stats import norm
 
 Z95 = float(norm.ppf(0.975))
+Z_POWER_80 = float(norm.ppf(0.80))
+STATE_DRAWS = 10_000
+STATE_SEED = 2026  # fixed, so the interval is the same on every run
 
 
 @dataclass(frozen=True)
@@ -115,3 +119,38 @@ def mantel_haenszel(
         absolute_lift=float((variant_part - control_part) / weight),
         relative_lift=float(variant_part / control_part - 1),
     )
+
+
+def holm(p_values: Sequence[float]) -> list[float]:
+    """Adjust p-values for testing several things at once. The smallest gets the largest penalty."""
+    adjusted = [0.0] * len(p_values)
+    highest = 0.0
+    for rank, position in enumerate(np.argsort(p_values)):
+        # An adjusted value can never be below that of a stronger result.
+        highest = max(highest, (len(p_values) - rank) * p_values[position])
+        adjusted[position] = min(1.0, highest)
+    return adjusted
+
+
+def minimum_detectable_lift(control_hits: int, control_n: int, variant_n: int) -> float:
+    """Smallest true relative lift found 80% of the time by one test at the 5% level."""
+    rate = control_hits / control_n
+    error = sqrt(rate * (1 - rate) * (1 / control_n + 1 / variant_n))
+    return (Z95 + Z_POWER_80) * error / rate
+
+
+def resample_states(
+    control_hits: np.ndarray, control_n: np.ndarray, variant_hits: np.ndarray, variant_n: np.ndarray
+) -> tuple[float, float]:
+    """95% interval for relative lift, from redrawing whole states with replacement.
+
+    Each array has one value per state. Both arms of a state are always drawn together.
+    """
+    states = len(control_n)
+    draws = np.random.default_rng(STATE_SEED).multinomial(
+        states, np.full(states, 1 / states), size=STATE_DRAWS
+    )
+    control = (draws @ control_hits) / (draws @ control_n)
+    variant = (draws @ variant_hits) / (draws @ variant_n)
+    low, high = np.percentile(variant / control - 1, [2.5, 97.5])
+    return float(low), float(high)

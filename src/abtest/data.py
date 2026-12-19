@@ -17,6 +17,9 @@ FUNNEL = ["Clicks", "Quote_Starts", "Quote_Completes", "Bind_Starts", "Binds"]
 # rate name -> (numerator, denominator)
 RATES = {
     "Throughput": ("Binds", "Quote_Starts"),
+    "Quote_Complete_Rate": ("Quote_Completes", "Quote_Starts"),
+    "Bind_Start_Rate": ("Bind_Starts", "Quote_Completes"),
+    "Bind_Complete_Rate": ("Binds", "Bind_Starts"),
     "Binds_per_Click": ("Binds", "Clicks"),
     "Quote_Starts_per_Click": ("Quote_Starts", "Clicks"),
     "Cost_per_Click": ("Marketing_Cost", "Clicks"),

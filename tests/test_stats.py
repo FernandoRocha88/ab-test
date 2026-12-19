@@ -3,13 +3,23 @@
 import numpy as np
 import pytest
 from statsmodels.stats.contingency_tables import StratifiedTable
+from statsmodels.stats.multitest import multipletests
 from statsmodels.stats.proportion import (
     confint_proportions_2indep,
+    power_proportions_2indep,
     proportions_chisquare,
     proportions_ztest,
 )
 
-from abtest.stats import compare_rates, mantel_haenszel, split_is_uniform, split_test
+from abtest.stats import (
+    compare_rates,
+    holm,
+    mantel_haenszel,
+    minimum_detectable_lift,
+    resample_states,
+    split_is_uniform,
+    split_test,
+)
 
 # Workbook totals: binds and quote starts for each arm.
 OVERALL = dict(control_hits=4137, control_n=112912, variant_hits=4259, variant_n=112856)
@@ -83,3 +93,38 @@ def test_mix_adjustment_removes_a_gap_caused_only_by_mix():
 
     assert result.absolute_lift == pytest.approx(0)
     assert result.relative_lift == pytest.approx(0)
+
+
+@pytest.mark.parametrize(
+    "p_values",
+    [[0.01, 0.04, 0.03], [0.2, 0.000004, 0.87], [0.5, 0.6, 0.9], [0.02, 0.02, 0.001, 0.3]],
+)
+def test_holm_matches_statsmodels(p_values):
+    assert holm(p_values) == pytest.approx(multipletests(p_values, method="holm")[1])
+
+
+def test_minimum_detectable_lift_is_found_80_percent_of_the_time():
+    lift = minimum_detectable_lift(4137, 112912, 112856)
+
+    assert lift == pytest.approx(0.06, abs=0.001)  # the spec: "about 6%"
+    control = 4137 / 112912
+    power = power_proportions_2indep(
+        diff=lift * control, prop2=control, nobs1=112856, ratio=112912 / 112856
+    ).power
+    # Slightly under 80%: the planning formula uses Control's spread for both arms.
+    assert power == pytest.approx(0.80, abs=0.015)
+
+
+def test_resampling_two_states_spans_their_separate_lifts():
+    # One state has +50% lift, the other -50%. A quarter of draws pick the same
+    # state twice, so the 95% interval must reach both lifts.
+    low, high = resample_states(
+        np.array([10, 10]), np.array([100, 100]), np.array([15, 5]), np.array([100, 100])
+    )
+
+    assert (low, high) == pytest.approx((-0.5, 0.5))
+
+
+def test_resampling_gives_the_same_interval_every_time():
+    counts = np.array([10, 12, 9]), np.array([100, 90, 110]), np.array([9, 14, 12]), np.array([99, 95, 105])
+    assert resample_states(*counts) == resample_states(*counts)

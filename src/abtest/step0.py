@@ -6,8 +6,9 @@ import numpy as np
 import pandas as pd
 
 from abtest.answer import Answer, Formatter, Rationale, Table, p_value_text
+from abtest.compare import compare_arms_simply
 from abtest.data import ARMS, CONTROL, FUNNEL, GROUP, RATES, VARIANT, summarise
-from abtest.stats import compare_rates, mantel_haenszel, split_is_uniform, split_test
+from abtest.stats import mantel_haenszel, split_is_uniform, split_test
 
 TITLE = "Step 0: Can we trust this test?"
 EXPECTED_STATES = 10
@@ -273,16 +274,8 @@ def _joint_split(data: pd.DataFrame) -> pd.DataFrame:
 
 
 def _performance_gap(data: pd.DataFrame) -> pd.DataFrame:
-    totals = data.groupby("Arm")[FUNNEL].sum()
-
     def simple(measure: str, rate: str) -> dict[str, object]:
-        hits, denominator = RATES[rate]
-        result = compare_rates(
-            totals.loc[CONTROL, hits],
-            totals.loc[CONTROL, denominator],
-            totals.loc[VARIANT, hits],
-            totals.loc[VARIANT, denominator],
-        )
+        result = compare_arms_simply(data, rate)
         return {
             "Measure": measure,
             "Control": result.control_rate,
@@ -452,8 +445,8 @@ def _rationale(
         ),
         how_it_was_checked=(
             "The z-test, ranges, split tests and mix-adjusted relative lift match an independent "
-            "statistics library (statsmodels). The throughput range will also be checked by "
-            "resampling states in Q1. The data checks were run on deliberately damaged copies of the "
+            "statistics library (statsmodels). Q1 also checks the throughput range by "
+            "resampling states. The data checks were run on deliberately damaged copies of the "
             "data to prove that they can fail. Key numbers match values worked out separately."
         ),
     )

@@ -26,6 +26,8 @@ def test_counts_are_summed_before_dividing():
             "Arm": ["Control", "Control"],
             "Clicks": [20, 2000],
             "Quote_Starts": [10, 1000],
+            "Quote_Completes": [8, 600],
+            "Bind_Starts": [6, 100],
             "Binds": [5, 10],
             "Marketing_Cost": [200, 4000],
             "Written_Premium": [25000, 50000],
