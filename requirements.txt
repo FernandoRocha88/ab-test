@@ -1,0 +1,39 @@
+
+pandas==2.2.3
+openpyxl==3.1.5        # lets pandas read .xlsx
+scipy==1.18.1          # statistical distributions
+statsmodels==0.15.0    # independent cross-check of our z-test / CI
+matplotlib==3.10.9
+seaborn==0.12.2
+plotly==5.24.1
+
+##############
+## front end
+##############
+streamlit==1.62.0
+
+##############
+## tests
+##############
+pytest==9.2.0
+
+######################################
+## Manage local env
+######################################
+#### windows
+## create new env
+# python -m venv env
+# env\Scripts\activate
+## install packages using pip
+# python -m pip install --upgrade pip
+# pip install -r requirements.txt
+
+#### mac
+# python3 -m venv env
+# . env/bin/activate
+# python3 -m pip install --upgrade pip ; pip3 install -r requirements.txt
+
+## uninstall everything from existing env
+# pip3 uninstall -y (pip freeze)
+# pip3 freeze > depend.txt ; pip3 uninstall -y -r depend.txt ; rm depend.txt
+#
