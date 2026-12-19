@@ -1,4 +1,4 @@
-"""Statistics for comparing two arms. Methods follow decisions D17, D24, D32 and D36 to D40."""
+"""Statistics for comparing two arms. Methods follow decisions D17, D24, D32 and D36 to D40, D44."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -37,7 +37,7 @@ class SplitTest:
 
 
 @dataclass(frozen=True)
-class JointSplitTest:
+class UniformityTest:
     chi2: float
     degrees_of_freedom: int
     p_value: float
@@ -96,13 +96,13 @@ def split_test(control_n: int, variant_n: int) -> SplitTest:
     )
 
 
-def split_is_uniform(control_n: np.ndarray, variant_n: np.ndarray) -> JointSplitTest:
+def split_is_uniform(control_n: np.ndarray, variant_n: np.ndarray) -> UniformityTest:
     """Chi-square test that every group has the same split, whatever that split is."""
     totals = control_n + variant_n
     share = variant_n.sum() / totals.sum()
     chi2 = float(((variant_n - totals * share) ** 2 / (totals * share * (1 - share))).sum())
     freedom = len(totals) - 1
-    return JointSplitTest(chi2, freedom, float(chi2_distribution.sf(chi2, freedom)))
+    return UniformityTest(chi2, freedom, float(chi2_distribution.sf(chi2, freedom)))
 
 
 def mantel_haenszel(
@@ -119,6 +119,19 @@ def mantel_haenszel(
         absolute_lift=float((variant_part - control_part) / weight),
         relative_lift=float(variant_part / control_part - 1),
     )
+
+
+def lift_is_uniform(
+    control_hits: np.ndarray, control_n: np.ndarray, variant_hits: np.ndarray, variant_n: np.ndarray
+) -> UniformityTest:
+    """Cochran's Q: do all segments share one relative lift, whatever that lift is?"""
+    log_lift = np.log((variant_hits / variant_n) / (control_hits / control_n))
+    # Larger segments have a smaller error, so they count for more in the shared lift.
+    weight = 1 / (1 / variant_hits - 1 / variant_n + 1 / control_hits - 1 / control_n)
+    shared = (weight * log_lift).sum() / weight.sum()
+    chi2 = float((weight * (log_lift - shared) ** 2).sum())
+    freedom = len(log_lift) - 1
+    return UniformityTest(chi2, freedom, float(chi2_distribution.sf(chi2, freedom)))
 
 
 def holm(p_values: Sequence[float]) -> list[float]:

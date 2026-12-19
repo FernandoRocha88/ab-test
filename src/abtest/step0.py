@@ -6,9 +6,9 @@ import numpy as np
 import pandas as pd
 
 from abtest.answer import Answer, Formatter, Rationale, Table, p_value_text
-from abtest.compare import compare_arms_simply
+from abtest.compare import compare_arms_mix_adjusted, compare_arms_simply
 from abtest.data import ARMS, CONTROL, FUNNEL, GROUP, RATES, VARIANT, summarise
-from abtest.stats import mantel_haenszel, split_is_uniform, split_test
+from abtest.stats import split_is_uniform, split_test
 
 TITLE = "Step 0: Can we trust this test?"
 EXPECTED_STATES = 10
@@ -219,7 +219,7 @@ def _broken_data_answer(failed: list[str], checks: Table) -> Answer:
 # --- Traffic split ---------------------------------------------------------------------------
 
 
-def _split_row(control: int, variant: int) -> dict[str, object]:
+def split_row(control: int, variant: int) -> dict[str, object]:
     result = split_test(control, variant)
     return {
         "Control": control,
@@ -240,7 +240,7 @@ def _traffic_split(data: pd.DataFrame) -> pd.DataFrame:
                 totals = part.groupby("Arm")[column].sum()
                 rows.append(
                     {"Stage": stage, "Cut": cut, "Segment": segment}
-                    | _split_row(totals[CONTROL], totals[VARIANT])
+                    | split_row(totals[CONTROL], totals[VARIANT])
                 )
     return pd.DataFrame(rows)
 
@@ -253,7 +253,7 @@ def _by_arm(data: pd.DataFrame, column: str) -> pd.DataFrame:
 def _group_split(data: pd.DataFrame, column: str) -> pd.DataFrame:
     pairs = _by_arm(data, column)
     rows = [
-        dict(zip(GROUP, group)) | _split_row(control, variant)
+        dict(zip(GROUP, group)) | split_row(control, variant)
         for group, control, variant in zip(pairs.index, pairs[CONTROL], pairs[VARIANT])
     ]
     return pd.DataFrame(rows).sort_values(
@@ -287,13 +287,7 @@ def _performance_gap(data: pd.DataFrame) -> pd.DataFrame:
             "p-value": result.p_value,
         }
 
-    binds, quotes = _by_arm(data, "Binds"), _by_arm(data, "Quote_Starts")
-    adjusted = mantel_haenszel(
-        binds[CONTROL].to_numpy(),
-        quotes[CONTROL].to_numpy(),
-        binds[VARIANT].to_numpy(),
-        quotes[VARIANT].to_numpy(),
-    )
+    adjusted = compare_arms_mix_adjusted(data, "Throughput")
     return pd.DataFrame(
         [
             simple("Throughput, simple", "Throughput"),

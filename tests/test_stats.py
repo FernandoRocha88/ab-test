@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 from statsmodels.stats.contingency_tables import StratifiedTable
+from statsmodels.stats.meta_analysis import combine_effects, effectsize_2proportions
 from statsmodels.stats.multitest import multipletests
 from statsmodels.stats.proportion import (
     confint_proportions_2indep,
@@ -14,6 +15,7 @@ from statsmodels.stats.proportion import (
 from abtest.stats import (
     compare_rates,
     holm,
+    lift_is_uniform,
     mantel_haenszel,
     minimum_detectable_lift,
     resample_states,
@@ -128,3 +130,25 @@ def test_resampling_two_states_spans_their_separate_lifts():
 def test_resampling_gives_the_same_interval_every_time():
     counts = np.array([10, 12, 9]), np.array([100, 90, 110]), np.array([9, 14, 12]), np.array([99, 95, 105])
     assert resample_states(*counts) == resample_states(*counts)
+
+
+def test_equal_lift_test_matches_statsmodels():
+    control_hits, variant_hits = np.array([50, 8, 21]), np.array([84, 15, 20])
+
+    result = lift_is_uniform(control_hits, CONTROL_N, variant_hits, VARIANT_N)
+
+    log_ratio, variance = effectsize_2proportions(
+        variant_hits, VARIANT_N, control_hits, CONTROL_N, statistic="risk-ratio"
+    )
+    expected = combine_effects(log_ratio, variance).test_homogeneity()
+    assert (result.chi2, result.p_value) == pytest.approx((expected.statistic, expected.pvalue))
+    assert result.degrees_of_freedom == 2
+
+
+def test_same_relative_lift_from_different_baselines_is_not_a_difference():
+    # 1% to 2% and 10% to 20%: the gaps in points differ, the relative lift does not.
+    sizes = np.array([1000, 1000])
+    result = lift_is_uniform(np.array([10, 100]), sizes, np.array([20, 200]), sizes)
+
+    assert result.chi2 == pytest.approx(0)
+    assert result.p_value == pytest.approx(1)

@@ -4,8 +4,18 @@ from math import log1p
 
 import pandas as pd
 
-from abtest.answer import Answer, Formatter, Rationale, Table, p_value_text
-from abtest.compare import BETTER, INCONCLUSIVE, WORSE, ArmComparison, compare_arms
+from abtest.answer import Answer, Rationale, Table, p_value_text
+from abtest.compare import (
+    BETTER,
+    INCONCLUSIVE,
+    LIFT_FORMATS,
+    WORSE,
+    ArmComparison,
+    compare_arms,
+    interval_text,
+    lift_columns,
+)
+from abtest.data import CHANNELS, DEVICES, PAIRS, segment_rows
 from abtest.stats import STATE_DRAWS, holm
 
 TITLE = "Q1: How did the test perform, and where in the funnel does the change appear?"
@@ -17,28 +27,9 @@ STEPS = [QUOTE_COMPLETE, BIND_START, BIND_COMPLETE]
 METRICS = [THROUGHPUT, *STEPS]
 
 ALL = "All"
-DEVICES, CHANNELS = ["Mobile", "Desktop"], ["Aggregator", "Search"]
-PAIRS = [f"{channel} {device}" for channel in CHANNELS for device in DEVICES]
 # The step rates inside one family are Holm-adjusted together (decision D36).
 FAMILIES = [[ALL], [*DEVICES, *CHANNELS], PAIRS]
 
-PERCENT = "{:+.1%}"
-FORMATS: dict[str, Formatter] = {
-    "Control": "{:.3%}",
-    "Variant": "{:.3%}",
-    "Difference (pts)": "{:+.3f}",
-    "Diff 95% low": "{:+.3f}",
-    "Diff 95% high": "{:+.3f}",
-    "Relative lift": PERCENT,
-    "95% low": PERCENT,
-    "95% high": PERCENT,
-    "Resampled low": PERCENT,
-    "Resampled high": PERCENT,
-    "Detectable lift": "{:.1%}",
-    "Methods agree": lambda agree: "Yes" if agree else "No",
-    "p-value": p_value_text,
-    "Holm p": p_value_text,
-}
 OVERALL_COLUMNS = [
     "Metric",
     "Role",
@@ -87,7 +78,7 @@ def answer_q1(data: pd.DataFrame) -> Answer:
             " Detectable lift is a best case: it ignores the Holm adjustment and differences "
             "between states."
         )
-        return Table(title, rows[SEGMENT_COLUMNS].reset_index(drop=True), note, FORMATS)
+        return Table(title, rows[SEGMENT_COLUMNS].reset_index(drop=True), note, LIFT_FORMATS)
 
     tables = {
         "overall": Table(
@@ -96,7 +87,7 @@ def answer_q1(data: pd.DataFrame) -> Answer:
             "Throughput (binds / quote starts) is the primary metric and decides the result. The "
             "three step rates are diagnostics: they show where the change appears. Holm p is the "
             "p-value after adjusting for testing three steps.",
-            FORMATS,
+            LIFT_FORMATS,
         ),
         "reliability": Table(
             "How reliable is the overall result?",
@@ -105,7 +96,7 @@ def answer_q1(data: pd.DataFrame) -> Answer:
             "both intervals give the same answer on whether zero lift is ruled out. Detectable lift "
             "is the smallest true lift one such test would find 80% of the time. It is a best case "
             "where the resampled interval is wider.",
-            FORMATS,
+            LIFT_FORMATS,
         ),
         "throughput_split": Table(
             "Where the throughput change comes from (log lift x 100)",
@@ -146,22 +137,13 @@ def answer_q1(data: pd.DataFrame) -> Answer:
 # --- Results ---------------------------------------------------------------------------------
 
 
-def _segment_rows(data: pd.DataFrame, segment: str) -> pd.DataFrame:
-    if segment == ALL:
-        return data
-    for value in segment.split():
-        column = "Channel" if value in CHANNELS else "Device"
-        data = data[data[column] == value]
-    return data
-
-
 def _results(data: pd.DataFrame) -> pd.DataFrame:
     """One line per segment and metric."""
     rows = []
     for family in FAMILIES:
         compared = {
             (segment, metric): compare_arms(
-                _segment_rows(data, segment), metric.replace(" ", "_")
+                data if segment == ALL else segment_rows(data, segment), metric.replace(" ", "_")
             )
             for segment in family
             for metric in METRICS
@@ -189,20 +171,8 @@ def _row(
         "Segment": segment,
         "Metric": metric,
         "Role": "Primary" if metric == THROUGHPUT else "Diagnostic",
-        "Control": simple.control_rate,
-        "Variant": simple.variant_rate,
-        "Difference (pts)": 100 * simple.absolute_lift,
-        "Diff 95% low": 100 * simple.absolute_low,
-        "Diff 95% high": 100 * simple.absolute_high,
-        "Relative lift": simple.relative_lift,
-        "95% low": simple.relative_low,
-        "95% high": simple.relative_high,
-        "p-value": simple.p_value,
+        **lift_columns(result),
         "Holm p": adjusted_p,
-        "Resampled low": result.resampled_low,
-        "Resampled high": result.resampled_high,
-        "Methods agree": result.methods_agree,
-        "Detectable lift": result.detectable_lift,
         "Verdict": verdict,
         "Note": note,
     }
@@ -221,10 +191,6 @@ def _throughput_split(results: pd.DataFrame) -> pd.DataFrame:
 # --- Explanation -----------------------------------------------------------------------------
 
 
-def _interval(row: pd.Series) -> str:
-    return f"{row['95% low']:+.1%} to {row['95% high']:+.1%}"
-
-
 def _opposite_devices(lookup: pd.DataFrame) -> bool:
     """Is the final step clearly better on one device and clearly worse on the other?"""
     verdicts = {lookup.loc[(device, BIND_COMPLETE), "Verdict"] for device in DEVICES}
@@ -240,7 +206,7 @@ def _headline(lookup: pd.DataFrame) -> str:
     }[total["Verdict"]]
     parts = [
         f"{opening} Throughput is {total['Control']:.3%} for Control and {total['Variant']:.3%} for "
-        f"Variant, a lift of {total['Relative lift']:+.1%} (95% range {_interval(total)})."
+        f"Variant, a lift of {total['Relative lift']:+.1%} (95% range {interval_text(total)})."
     ]
 
     changed = [
@@ -306,7 +272,7 @@ def _rationale(lookup: pd.DataFrame, split: pd.DataFrame) -> Rationale:
 
     result = (
         f"Throughput lift is {total['Difference (pts)']:+.3f} percentage points, or "
-        f"{total['Relative lift']:+.1%} (95% range {_interval(total)}; resampling states gives "
+        f"{total['Relative lift']:+.1%} (95% range {interval_text(total)}; resampling states gives "
         f"{total['Resampled low']:+.1%} to {total['Resampled high']:+.1%}; p = "
         f"{p_value_text(total['p-value'])}). Split by step, in log lift x 100: {step_text}. "
         f"Together they make {parts[THROUGHPUT]:+.2f}."
@@ -315,8 +281,8 @@ def _rationale(lookup: pd.DataFrame, split: pd.DataFrame) -> Rationale:
         mobile, desktop = (lookup.loc[(d, BIND_COMPLETE)] for d in DEVICES)
         result += (
             f" {BIND_COMPLETE} changes by {mobile['Relative lift']:+.1%} on Mobile "
-            f"({_interval(mobile)}) and {desktop['Relative lift']:+.1%} on Desktop "
-            f"({_interval(desktop)}), but only "
+            f"({interval_text(mobile)}) and {desktop['Relative lift']:+.1%} on Desktop "
+            f"({interval_text(desktop)}), but only "
             f"{lookup.loc[(ALL, BIND_COMPLETE), 'Relative lift']:+.1%} overall."
         )
 

@@ -12,6 +12,10 @@ ARMS = [CONTROL, VARIANT]
 
 # One test group is one state x channel x device combination, seen in both arms.
 GROUP = ["State", "Channel", "Device"]
+DEVICES, CHANNELS = ["Mobile", "Desktop"], ["Aggregator", "Search"]
+TIERS = ["Red", "Yellow", "Green"]
+PAIRS = [f"{channel} {device}" for channel in CHANNELS for device in DEVICES]
+DIMENSIONS = {"Channel": CHANNELS, "Tier": TIERS, "Device": DEVICES}
 FUNNEL = ["Clicks", "Quote_Starts", "Quote_Completes", "Bind_Starts", "Binds"]
 
 # rate name -> (numerator, denominator)
@@ -49,3 +53,11 @@ def summarise(data: pd.DataFrame, by: list[str]) -> pd.DataFrame:
     for name, (numerator, denominator) in RATES.items():
         totals[name] = totals[numerator] / totals[denominator]
     return totals
+
+
+def segment_rows(data: pd.DataFrame, segment: str) -> pd.DataFrame:
+    """Rows of one segment, such as "Mobile", "Red" or "Aggregator Mobile"."""
+    for value in segment.split():
+        dimension = next(name for name, values in DIMENSIONS.items() if value in values)
+        data = data[data[dimension] == value]
+    return data

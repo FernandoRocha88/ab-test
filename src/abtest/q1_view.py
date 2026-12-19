@@ -5,7 +5,8 @@ from matplotlib.figure import Figure
 
 from abtest.answer import Answer
 from abtest.compare import BETTER, INCONCLUSIVE, WORSE
-from abtest.q1 import ALL, BIND_COMPLETE, DEVICES, PAIRS, STEPS, THROUGHPUT
+from abtest.data import DEVICES, PAIRS
+from abtest.q1 import ALL, BIND_COMPLETE, STEPS, THROUGHPUT
 
 MARKS = {BETTER: "▲", WORSE: "▼", INCONCLUSIVE: " "}
 # What each step means for a shopper.
