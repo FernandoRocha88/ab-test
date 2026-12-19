@@ -1,4 +1,4 @@
-"""Statistics for comparing two arms. Methods follow decisions D17, D24, D32 and D36 to D39."""
+"""Statistics for comparing two arms. Methods follow decisions D17, D24, D32 and D36 to D40."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass

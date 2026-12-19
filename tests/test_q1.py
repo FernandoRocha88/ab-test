@@ -110,6 +110,36 @@ def test_segment_throughput_verdicts_are_left_to_q2(answer):
         assert (rows.loc[rows["Metric"] == "Throughput", "Verdict"] == "See Q2").all()
 
 
+@pytest.mark.parametrize(
+    ("name", "segment", "lift"),
+    [
+        ("funnel_by_device", "Mobile", 0.184),
+        ("funnel_by_device", "Desktop", -0.102),
+        ("funnel_by_channel", "Aggregator", 0.103),
+        ("funnel_by_channel", "Search", -0.065),
+        ("funnel_by_channel_device", "Aggregator Mobile", 0.227),
+        ("funnel_by_channel_device", "Search Mobile", 0.106),
+        ("funnel_by_channel_device", "Aggregator Desktop", -0.028),
+        ("funnel_by_channel_device", "Search Desktop", -0.180),
+    ],
+)
+def test_segment_throughput_lift_matches_the_spec(answer, name, segment, lift):
+    row = by_segment(answer, name).loc[(segment, "Throughput")]
+    assert row["Relative lift"] == pytest.approx(lift, abs=0.0006)
+
+
+def test_rationale_says_resampling_is_not_always_the_stricter_check(answer):
+    assert "3.9 times as wide" in answer.rationale.assumptions
+    assert "0.5 times as wide" in answer.rationale.assumptions
+    assert "not always the stricter check" in answer.rationale.assumptions
+
+
+def test_detectable_lift_is_called_a_best_case_in_every_table_that_shows_it(answer):
+    for shown in answer.tables.values():
+        if "Detectable lift" in shown.data:
+            assert "best case" in shown.note
+
+
 def test_reliability_shows_both_intervals_and_the_detectable_lift(answer):
     row = table(answer, "reliability").set_index("Metric").loc["Throughput"]
 
@@ -142,6 +172,7 @@ def test_conclusion_is_inconclusive_with_range_and_detectable_lift(answer):
     assert "about 6%" in opening
     assert "Mobile" in answer.headline and "Desktop" in answer.headline
     assert "opposite directions" in answer.headline
+    assert "+18.4% and -10.2%" in answer.headline  # throughput, verdicts left to Q2
     assert "assignment logs" in opening
     assert "no effect" not in str(answer).lower()
 

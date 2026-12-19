@@ -35,6 +35,7 @@ FORMATS: dict[str, Formatter] = {
     "Resampled low": PERCENT,
     "Resampled high": PERCENT,
     "Detectable lift": "{:.1%}",
+    "Methods agree": lambda agree: "Yes" if agree else "No",
     "p-value": p_value_text,
     "Holm p": p_value_text,
 }
@@ -82,6 +83,10 @@ def answer_q1(data: pd.DataFrame) -> Answer:
 
     def segment_table(title: str, segments: list[str], note: str) -> Table:
         rows = results[results["Segment"].isin(segments)]
+        note += (
+            " Detectable lift is a best case: it ignores the Holm adjustment and differences "
+            "between states."
+        )
         return Table(title, rows[SEGMENT_COLUMNS].reset_index(drop=True), note, FORMATS)
 
     tables = {
@@ -105,8 +110,8 @@ def answer_q1(data: pd.DataFrame) -> Answer:
         "throughput_split": Table(
             "Where the throughput change comes from (log lift x 100)",
             split,
-            "Read each number as roughly a percentage change. The three steps add up exactly to "
-            "Throughput. This is arithmetic, not proof of cause.",
+            "A log lift is a percentage change rescaled so that steps can be added. Read small "
+            "numbers as roughly a percentage change. The three steps add up exactly to Throughput. This is arithmetic, not proof of cause.",
             {metric: "{:+.2f}" for metric in METRICS},
         ),
         "funnel_by_device": segment_table(
@@ -174,7 +179,7 @@ def _row(
     segment: str, metric: str, result: ArmComparison, adjusted_p: float | None
 ) -> dict[str, object]:
     simple = result.simple
-    if adjusted_p is None and segment != ALL:
+    if metric == THROUGHPUT and segment != ALL:
         # Q2 adjusts these for testing many segments, so it gives the verdict.
         verdict, note = "See Q2", ""
     else:
@@ -196,7 +201,7 @@ def _row(
         "Holm p": adjusted_p,
         "Resampled low": result.resampled_low,
         "Resampled high": result.resampled_high,
-        "Methods agree": "Yes" if result.methods_agree else "No",
+        "Methods agree": result.methods_agree,
         "Detectable lift": result.detectable_lift,
         "Verdict": verdict,
         "Note": note,
@@ -257,6 +262,12 @@ def _headline(lookup: pd.DataFrame) -> str:
         if lookup.loc[(ALL, BIND_COMPLETE), "Verdict"] == INCONCLUSIVE:
             sentence += ", so the flat average hides two clear changes"
         parts.append(f"{sentence}.")
+        mobile, desktop = (lookup.loc[(d, THROUGHPUT), "Relative lift"] for d in DEVICES)
+        if mobile * desktop < 0:
+            parts.append(
+                f"Throughput follows the same pattern ({mobile:+.1%} and {desktop:+.1%}; Q2 tests "
+                "whether these hold up)."
+            )
     return " ".join(parts)
 
 
@@ -267,7 +278,7 @@ def _certainty(lookup: pd.DataFrame) -> str:
             "Low on the overall winner. The test could reliably detect a lift of about "
             f"{total['Detectable lift']:.0%} or more, so a smaller gain or loss could be missed. "
         )
-        if total["Methods agree"] == "No":
+        if not total["Methods agree"]:
             text += (
                 "The two methods disagree: the standard test and resampling states give different "
                 "answers, so we state the weaker one. "
@@ -289,9 +300,9 @@ def _rationale(lookup: pd.DataFrame, split: pd.DataFrame) -> Rationale:
     disputed = [
         f"{segment} {metric}"
         for (segment, metric), row in lookup.iterrows()
-        if row["Methods agree"] == "No"
+        if not row["Methods agree"]
     ]
-    quote = lookup.loc[(ALL, QUOTE_COMPLETE)]
+    quote, bind = lookup.loc[(ALL, QUOTE_COMPLETE)], lookup.loc[(ALL, BIND_COMPLETE)]
 
     result = (
         f"Throughput lift is {total['Difference (pts)']:+.3f} percentage points, or "
@@ -338,7 +349,8 @@ def _rationale(lookup: pd.DataFrame, split: pd.DataFrame) -> Rationale:
             "One metric, throughput, decides the result, so we cannot pick whichever metric looks "
             "best. The p-value is a pooled two-proportion z-test: it says how often a gap this large "
             "would appear by luck if the arms were the same. The absolute range is an unpooled Wald "
-            "interval and the relative range uses the log risk ratio. The Holm adjustment asks for "
+            "interval: the gap plus or minus about two standard errors. The relative range uses the "
+            "log risk ratio: the same idea applied to Variant divided by Control. The Holm adjustment asks for "
             "stronger evidence when several steps or segments are tested. Throughput is the three "
             "step rates multiplied together, and logs turn that into parts that add up. The second "
             f"interval redraws the 10 states at random {STATE_DRAWS:,} times, which allows for "
@@ -349,11 +361,12 @@ def _rationale(lookup: pd.DataFrame, split: pd.DataFrame) -> Rationale:
         what_it_does_not_show=limits,
         assumptions=(
             "The arms are comparable, which Step 0 could not confirm. The standard test treats every "
-            "person as independent. States differ, so that can make ranges too narrow: the resampled "
-            f"range for {QUOTE_COMPLETE} is "
-            f"{_width(quote, 'Resampled low', 'Resampled high') / _width(quote, '95% low', '95% high'):.1f}"
-            " times as wide as the standard one. Resampling is itself approximate with only 10 "
-            "states. The detectable lift assumes one test at the 5% level and 80% power."
+            "person as independent, which can make ranges too narrow when states differ. The resampled "
+            f"range is {_relative_width(quote):.1f} times as wide as the standard one for "
+            f"{QUOTE_COMPLETE}, but {_relative_width(bind):.1f} times as wide for {BIND_COMPLETE}. "
+            "So resampling is not always the stricter check, and with only 10 states it is itself "
+            "approximate. That is why a verdict must pass both methods. The detectable lift assumes "
+            "one test at the 5% level and 80% power, so it is a best case."
         ),
         how_it_was_checked=(
             "The z-test, ranges, Holm adjustment and detectable lift were checked against an "
@@ -371,5 +384,6 @@ def _rationale(lookup: pd.DataFrame, split: pd.DataFrame) -> Rationale:
     )
 
 
-def _width(row: pd.Series, low: str, high: str) -> float:
-    return row[high] - row[low]
+def _relative_width(row: pd.Series) -> float:
+    """Width of the resampled interval compared with the standard one."""
+    return (row["Resampled high"] - row["Resampled low"]) / (row["95% high"] - row["95% low"])
