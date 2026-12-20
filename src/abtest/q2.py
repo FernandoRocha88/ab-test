@@ -15,7 +15,17 @@ from abtest.compare import (
     interval_text,
     lift_columns,
 )
-from abtest.data import ARMS, CONTROL, DIMENSIONS, PAIRS, TIERS, VARIANT, segment_rows
+from abtest.data import (
+    ARMS,
+    CONTROL,
+    DEVICES,
+    DIMENSIONS,
+    PAIRS,
+    RATES,
+    TIERS,
+    VARIANT,
+    segment_rows,
+)
 from abtest.stats import STATE_DRAWS, holm, lift_is_uniform
 from abtest.step0 import SPLIT_FORMATS, split_row
 
@@ -59,9 +69,9 @@ def answer_q2(data: pd.DataFrame) -> Answer:
             "Throughput by channel, tier and device",
             segments,
             "Throughput is binds / quote starts. Holm p is the p-value after adjusting for testing "
-            "seven segments, and it decides the verdict. Resampled is a second 95% interval, from "
-            "redrawing whole states; a verdict must pass it too. It is left out for tiers, which "
-            "have too few states (2 to 4) for it to mean anything. Detectable lift is the smallest "
+            "seven segments. Better or worse needs a Holm p below 0.05. For channel and device, the "
+            "resampled interval, from redrawing whole states, must also rule out zero. It is left "
+            "out for tiers, which have too few states (2 to 4) for it to be reliable. Detectable lift is the smallest "
             "true lift one such test would find 80% of the time. It is a best case: it ignores the "
             "Holm adjustment and differences between states.",
             LIFT_FORMATS,
@@ -77,7 +87,7 @@ def answer_q2(data: pd.DataFrame) -> Answer:
         "channel_by_device": Table(
             "Read with the channel results: each channel split by device",
             pairs,
-            "Context only, with no verdicts: these four groups are tested separately in the "
+            "Context only, with no verdicts: these four groups will be tested separately in the "
             "Channel x Device extension. Each channel average mixes two different device results.",
             LIFT_FORMATS,
         ),
@@ -114,6 +124,7 @@ def answer_q2(data: pd.DataFrame) -> Answer:
 
 def _segments(data: pd.DataFrame) -> pd.DataFrame:
     """One line per segment. All seven form one Holm family (decision D16)."""
+    # Tiers have too few states to resample (decision D45).
     compared = {
         (dimension, segment): compare_arms(
             segment_rows(data, segment), THROUGHPUT, by_state=dimension != "Tier"
@@ -136,15 +147,16 @@ def _segments(data: pd.DataFrame) -> pd.DataFrame:
 
 
 def _lift_differences(data: pd.DataFrame) -> pd.DataFrame:
+    hits, size = RATES[THROUGHPUT]
     rows = []
     for dimension, segments in DIMENSIONS.items():
-        totals = data.groupby([dimension, "Arm"])[["Binds", "Quote_Starts"]].sum()
+        totals = data.groupby([dimension, "Arm"])[[hits, size]].sum()
         control, variant = (totals.xs(arm, level="Arm").loc[segments] for arm in ARMS)
         result = lift_is_uniform(
-            control["Binds"].to_numpy(),
-            control["Quote_Starts"].to_numpy(),
-            variant["Binds"].to_numpy(),
-            variant["Quote_Starts"].to_numpy(),
+            control[hits].to_numpy(),
+            control[size].to_numpy(),
+            variant[hits].to_numpy(),
+            variant[size].to_numpy(),
         )
         rows.append((dimension, result.chi2, result.degrees_of_freedom, result.p_value))
     table = pd.DataFrame(rows, columns=["Dimension", "Chi-square", "Degrees of freedom", "p-value"])
@@ -191,6 +203,17 @@ def _dimensions(differences: pd.DataFrame, answer: str) -> list[str]:
     return differences.loc[differences["Lifts differ"] == answer, "Dimension"].str.lower().tolist()
 
 
+def device_split_text(pairs: pd.DataFrame, channel: str) -> str:
+    """A channel's lift on each device, with its range."""
+    rows = pairs.set_index("Segment")
+    parts = [
+        f"{row['Relative lift']:+.1%} on {device} ({interval_text(row)})"
+        for device in DEVICES
+        for row in [rows.loc[f"{channel} {device}"]]
+    ]
+    return f"{channel} is {' and '.join(parts)}"
+
+
 def _headline(segments: pd.DataFrame, differences: pd.DataFrame, pairs: pd.DataFrame) -> str:
     found = {
         verdict: _with_lift(segments[segments["Verdict"] == verdict])
@@ -208,11 +231,9 @@ def _headline(segments: pd.DataFrame, differences: pd.DataFrame, pairs: pd.DataF
     if found[INCONCLUSIVE]:
         parts.append(f"Inconclusive, meaning we cannot tell yet: {_join(found[INCONCLUSIVE])}.")
 
-    lift = pairs.set_index("Segment")["Relative lift"]
     parts.append(
-        "Read each channel with its device split: Aggregator is "
-        f"{lift['Aggregator Mobile']:+.1%} on Mobile and {lift['Aggregator Desktop']:+.1%} on "
-        f"Desktop; Search is {lift['Search Mobile']:+.1%} and {lift['Search Desktop']:+.1%}."
+        f"Read each channel with its device split (context only, not yet tested): "
+        f"{device_split_text(pairs, 'Aggregator')}; {device_split_text(pairs, 'Search')}."
     )
 
     differ, same = (_dimensions(differences, answer) for answer in (DIFFER, NOT_DETECTABLY))
@@ -271,10 +292,11 @@ def _rationale(
             "Control rate, so segments with different starting rates can be compared."
         ),
         method_and_why=(
-            "Each segment gets the same test as Q1: a pooled two-proportion z-test for the p-value, "
-            "and a log risk ratio for the range. Testing seven segments gives luck seven chances, so "
+            "Each segment gets the same test as Q1. The p-value (pooled two-proportion z-test) says "
+            "how often a gap this large would appear by luck if the arms were the same. The range "
+            "(log risk ratio) shows which lifts fit the data. Testing seven segments gives luck seven chances, so "
             "the Holm adjustment asks for stronger evidence: the smallest p-value is multiplied by "
-            "7, the next by 6, and so on. For channel and device, we also redraw the 10 states at "
+            "7, the next by 6, and so on, and an adjusted p-value is never lower than that of a stronger result. For channel and device, we also redraw the 10 states at "
             f"random {STATE_DRAWS:,} times, and a verdict must hold there too. One segment being "
             "clear and another not does not prove they differ, so we test that directly. Cochran's "
             "Q test measures how far each segment's lift is from their shared weighted average. "

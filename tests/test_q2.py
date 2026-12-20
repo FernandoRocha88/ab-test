@@ -120,7 +120,16 @@ def test_channel_is_shown_with_its_device_split_but_no_verdict(answer):
     assert "Verdict" not in table
     assert "p-value" not in table
     assert "context" in answer.tables["channel_by_device"].note.lower()
-    assert "+22.7%" in answer.headline and "-18.0%" in answer.headline
+    assert "+22.7% on Mobile (+13.8% to +32.4%)" in answer.headline
+    assert "-18.0% on Desktop (-24.8% to -10.6%)" in answer.headline
+    assert "context only" in answer.headline
+
+
+def test_holm_explanation_covers_a_p_value_raised_to_match_a_stronger_result(answer):
+    # Yellow's own p-value x 1 is 0.39, but it is shown as Green's 0.77.
+    table = rows(answer, "segments")
+    assert table.loc["Yellow", "Holm p"] == table.loc["Green", "Holm p"]
+    assert "never lower than that of a stronger result" in answer.rationale.method_and_why
 
 
 def test_opening_gives_the_conclusion_its_certainty_and_the_disclosure(answer):

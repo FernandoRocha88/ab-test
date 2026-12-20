@@ -4,9 +4,9 @@ from matplotlib.figure import Figure
 
 from abtest.answer import Answer, p_value_text
 from abtest.compare import BETTER, INCONCLUSIVE, WORSE, interval_text
-from abtest.data import DEVICES
+from abtest.data import CHANNELS, DEVICES
 from abtest.q1_view import UNCLEAR_COLOUR, VERDICT_COLOURS
-from abtest.q2 import DIFFER
+from abtest.q2 import DIFFER, device_split_text
 
 
 def brief(answer: Answer) -> str:
@@ -35,9 +35,15 @@ def brief(answer: Answer) -> str:
     lines += ["", "Q2, PART 2: WHERE IS IT SIGNIFICANTLY BETTER OR WORSE?", ""]
     for verdict in (BETTER, WORSE, INCONCLUSIVE):
         names = segments.loc[segments["Verdict"] == verdict, "Segment"].tolist()
-        meaning = " We cannot tell yet." if names and verdict == INCONCLUSIVE else ""
         label = "Unclear:" if verdict == INCONCLUSIVE else f"{verdict}:"
-        lines.append(f"{label:10}{', '.join(names) or 'none'}.{meaning}")
+        lines.append(f"{label:10}{', '.join(names) or 'none'}.")
+    unclear = segments[segments["Verdict"] == INCONCLUSIVE]
+    if len(unclear):
+        smallest = [f"{row['Segment']} {row['Detectable lift']:.0%}" for _, row in unclear.iterrows()]
+        lines += [
+            f"{'':10}We cannot tell yet. Smallest change each could reliably detect, at best:",
+            f"{'':10}{', '.join(smallest)}.",
+        ]
 
     differences = answer.tables["lift_differences"].data
     tests = [
@@ -47,11 +53,10 @@ def brief(answer: Answer) -> str:
     ]
     lines.append(f"{'Differ?':10}Do their lifts differ? {', '.join(tests)}.")
 
-    lift = answer.tables["channel_by_device"].data.set_index("Segment")["Relative lift"]
+    pairs = answer.tables["channel_by_device"].data
     lines += [
-        f"{'Hidden:':10}Aggregator is {lift['Aggregator Mobile']:+.1%} on Mobile and "
-        f"{lift['Aggregator Desktop']:+.1%} on Desktop; Search is {lift['Search Mobile']:+.1%} and "
-        f"{lift['Search Desktop']:+.1%}.",
+        f"{'Hidden:':10}Each channel mixes two device results (context only, not yet tested):",
+        *(f"{'':10}{device_split_text(pairs, channel)}." for channel in CHANNELS),
         "",
         "Provisional: we settled on these segments and rules after seeing exploratory results,",
         "and the assignment logs still need checking (Step 0).",
@@ -63,6 +68,7 @@ def lift_chart(answer: Answer) -> Figure:
     """Each segment's lift with its 95% range, coloured by verdict."""
     segments = answer.tables["segments"].data
     pair_lift = answer.tables["channel_by_device"].data.set_index("Segment")["Relative lift"]
+    shares = answer.tables["tier_split"].data.set_index("Segment")["Variant share"]
     figure = Figure(figsize=(12, 6.5), layout="constrained")
     axis = figure.subplots()
 
@@ -76,6 +82,8 @@ def lift_chart(answer: Answer) -> Figure:
             label.append(
                 ", ".join(f"{d} {pair_lift[f'{row['Segment']} {d}']:+.1%}" for d in DEVICES)
             )
+        if row["Segment"] in shares:
+            label.append(f"Variant had {shares[row['Segment']]:.1%} of traffic")
         axis.text(29, place, "\n".join(filter(None, label)), va="center", fontsize=11)
     starts = segments.index[segments["Dimension"] != segments["Dimension"].shift()]
     for start in starts[1:]:
@@ -99,8 +107,9 @@ def lift_chart(answer: Answer) -> Figure:
     )
     figure.supxlabel(
         "Dot: lift. Line: 95% range, before adjustment. Colour: verdict after adjusting for seven "
-        "tests.\nChannel, tier and device are three views of the same shoppers. "
-        "Provisional until assignment logs are checked.",
+        "tests.\nChannel, tier and device are three views of the same shoppers. Device splits under "
+        "each channel are context only.\nProvisional: segments and rules were settled after seeing "
+        "exploratory results, and assignment logs need checking.",
         fontsize=11,
     )
     return figure

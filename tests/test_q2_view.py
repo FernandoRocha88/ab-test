@@ -25,7 +25,9 @@ def test_brief_answers_both_parts_of_the_question_on_one_screen(answer):
     assert "51.9%" in lines["Red"]  # the uneven split sits beside the tier result
     assert "Better:   Aggregator, Mobile." in second
     assert "Worse:    Desktop." in second
-    assert "+22.7% on Mobile and -2.8% on Desktop" in second
+    assert "Aggregator is +22.7% on Mobile (+13.8% to +32.4%)" in second
+    assert "context only" in second
+    assert "Search 9%, Red 9%, Yellow 10%, Green 14%" in second  # smallest detectable changes
     assert "Provisional" in second
     assert "after seeing exploratory results" in second
     assert len(text.splitlines()) <= 30
@@ -42,4 +44,7 @@ def test_chart_shows_every_segment_with_its_lift(answer, tmp_path):
         assert lift in labels
     assert "Mobile +22.7%, Desktop -2.8%" in labels
     assert "Mobile +10.6%, Desktop -18.0%" in labels
+    assert "Variant had 51.9% of traffic" in labels
+    footer = chart.get_supxlabel()
+    assert "after seeing exploratory results" in footer and "context only" in footer
     chart.savefig(tmp_path / "chart.png")
