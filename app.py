@@ -124,6 +124,82 @@ def project_targeted(df: pd.DataFrame, channel: str = "Aggregator", device: str 
     }
 
 
+FUNNEL = ["Clicks", "Quote_Starts", "Quote_Completes", "Bind_Starts", "Binds"]
+SPLIT_ALPHA = 0.001  # a split is "uneven beyond luck" below this p-value (S0-7)
+
+
+# ---------------------------------------------------------------- Step 0 checks
+def data_checks(df: pd.DataFrame) -> dict:
+    """The four data checks from notebook Step 0 (0.2). True = pass."""
+    keys = ["Channel", "State", "Device", "Variant"]
+    money = ["Written_Premium", "Marketing Cost"]
+    expected_rows = int(np.prod([df[k].nunique() for k in keys]))
+    per_policy = pd.DataFrame({
+        "premium": df["Written_Premium"] / df["Binds"],
+        "cost": df["Marketing Cost"] / df["Binds"],
+    })
+    median = per_policy.median()
+    return {
+        "complete": len(df) == expected_rows
+        and not df.duplicated(keys).any()
+        and not df[keys + FUNNEL + money].isna().any().any(),
+        "possible": all((df[after] <= df[before]).all() for before, after in zip(FUNNEL, FUNNEL[1:]))
+        and bool((df[FUNNEL + money] > 0).all().all()),
+        "sensible": not ((per_policy > 3 * median) | (per_policy < median / 3)).any().any(),
+        "matching": bool(df["Tier"].notna().all()),
+    }
+
+
+def split_total(df: pd.DataFrame, measure: str) -> dict:
+    """Variant share of a measure and the chi-square p-value against an equal split (0.3)."""
+    totals = df.groupby("Variant")[measure].sum()
+    control, variant = totals["Control"], totals["Variant"]
+    return {
+        "control": control,
+        "variant": variant,
+        "share": variant / (control + variant),
+        "p": stats.chisquare([control, variant]).pvalue,
+    }
+
+
+def split_groups(df: pd.DataFrame, measure: str) -> pd.DataFrame:
+    """The same split test inside each of the 40 State x Channel x Device groups (0.3b)."""
+    groups = df.pivot_table(index=["State", "Channel", "Device"], columns="Variant",
+                            values=measure, aggfunc="sum")
+    groups["share"] = groups["Variant"] / (groups["Control"] + groups["Variant"])
+    groups["p"] = [stats.chisquare([c, v]).pvalue for c, v in zip(groups["Control"], groups["Variant"])]
+    groups["uneven"] = groups["p"] < SPLIT_ALPHA
+    return groups.reset_index()
+
+
+def mix_gap(df: pd.DataFrame) -> float:
+    """Largest gap (pts) in share of quote starts, Variant vs Control, by channel, device or state (0.4)."""
+    gaps = []
+    for dim in ["Channel", "Device", "State"]:
+        counts = df.groupby([dim, "Variant"])["Quote_Starts"].sum().unstack()
+        shares = (counts / counts.sum() * 100).round(1)  # rounded first, as in the notebook
+        gaps.append((shares["Variant"] - shares["Control"]).abs().max())
+    return max(gaps)
+
+
+def mde(df: pd.DataFrame) -> float:
+    """Smallest relative lift in throughput the test could detect: 80% power, 5% two-sided (0.5)."""
+    z = stats.norm.ppf(0.975) + stats.norm.ppf(0.80)
+    c = df[df["Variant"] == "Control"][["Quote_Starts", "Binds"]].sum()
+    v_starts = df[df["Variant"] == "Variant"]["Quote_Starts"].sum()
+    p = c["Binds"] / c["Quote_Starts"]
+    return z * np.sqrt(p * (1 - p) * (1 / c["Quote_Starts"] + 1 / v_starts)) / p
+
+
+def segment_mdes(df: pd.DataFrame) -> pd.Series:
+    """MDE for each Q2 segment (channel, tier, device)."""
+    return pd.Series({
+        f"{dim}: {value}": mde(part)
+        for dim in ["Channel", "Tier", "Device"]
+        for value, part in df.groupby(dim)
+    })
+
+
 def binds(x: float) -> str:
     """Signed whole number of binds with a real minus sign, e.g. +450 / −185."""
     return f"{x:+,.0f}".replace("-", "−")
@@ -234,6 +310,120 @@ def summary_tab(data: pd.DataFrame) -> None:
         )
 
 
+STATUS = {
+    "pass": ":green[:material/check_circle: **Pass**]",
+    "fail": ":red[:material/cancel: **Fail**]",
+    "partly": ":orange[:material/error: **Partly**]",
+    "cant": ":gray[:material/help: **Can't check**]",
+}
+
+
+def p_text(p: float) -> str:
+    return f"p ≈ {p:.2f}" if p >= 0.01 else f"p ≈ {p:.0e}".replace("e-0", "e-")
+
+
+def trust_tab(data: pd.DataFrame) -> None:
+    st.subheader("The data is clean, but the split is uneven beyond luck, so every result is provisional.")
+    st.caption("Can we trust the data and the test? (our own check, before Q1)")
+
+    checks = data_checks(data)
+    clicks, starts = split_total(data, "Clicks"), split_total(data, "Quote_Starts")
+    groups = {m: split_groups(data, m) for m in ["Clicks", "Quote_Starts"]}
+    uneven = {m: int(g["uneven"].sum()) for m, g in groups.items()}
+    n_groups = len(groups["Clicks"])
+    overall_mde, seg_mde = mde(data), segment_mdes(data)
+
+    col1, col2, col3 = st.columns(3)
+    with col1, st.container(border=True, height="stretch"):
+        st.metric(":material/database: Data checks", f"{sum(checks.values())} / {len(checks)} pass")
+        st.caption("Complete, possible, sensible, matching")
+    with col2, st.container(border=True, height="stretch"):
+        st.metric(":material/ads_click: Variant share of clicks", f"{clicks['share'] * 100:.2f}%")
+        st.caption(f"Uneven beyond luck ({p_text(clicks['p'])})")
+    with col3, st.container(border=True, height="stretch"):
+        st.metric(":material/request_quote: Variant share of quote starts", f"{starts['share'] * 100:.2f}%")
+        st.caption(f"Looks even ({p_text(starts['p'])}), but see the groups below")
+
+    totals_ok = clicks["p"] >= SPLIT_ALPHA and starts["p"] >= SPLIT_ALPHA
+    gap = mix_gap(data)
+    st.markdown(
+        "| Check | Result | Status |\n|---|---|---|\n"
+        f"| Data: complete, possible, sensible, matching | {len(data)}/{len(data)} rows, "
+        f"{sum(checks.values())}/4 checks pass | {STATUS['pass' if all(checks.values()) else 'fail']} |\n"
+        f"| Split 50/50, totals | Clicks {clicks['share']:.2%} ({p_text(clicks['p'])}) · "
+        f"quote starts {starts['share']:.2%} ({p_text(starts['p'])}) | {STATUS['pass' if totals_ok else 'fail']} |\n"
+        f"| Split 50/50, inside the {n_groups} groups | {uneven['Clicks']}/{n_groups} uneven on clicks, "
+        f"{uneven['Quote_Starts']}/{n_groups} on quote starts | "
+        f"{STATUS['fail' if any(uneven.values()) else 'pass']} |\n"
+        f"| Mix (channel, device, state) | Largest gap {gap:.1f} pts (limit 2) | "
+        f"{STATUS['pass' if gap <= 2 else 'fail']} |\n"
+        f"| Test size | Can detect ~{overall_mde:.0%} overall; segments only "
+        f"{seg_mde.min():.0%}–{seg_mde.max():.0%} | {STATUS['partly']} |\n"
+        "| Random assignment, plan, duration, separation, one change | Not in the data | "
+        f"{STATUS['cant']} |"
+    )
+
+    st.markdown("")
+    labels = {"Quote starts": "Quote_Starts", "Clicks": "Clicks"}
+    choice = st.segmented_control(
+        "Split checked on", list(labels), default="Quote starts", key="trust_measure"
+    ) or "Quote starts"
+    measure = labels[choice]
+    g = groups[measure].sort_values("share").reset_index(drop=True)
+    total = split_total(data, measure)
+    g["name"] = g["State"] + " · " + g["Channel"] + " · " + g["Device"]
+    colors = np.where(g["uneven"], COLORS["Lose"], COLORS["Inconclusive"])
+
+    fig = go.Figure()
+    for i, row in g.iterrows():  # stems from the 50% line to each dot
+        fig.add_shape(type="line", x0=i, x1=i, y0=50, y1=row["share"] * 100,
+                      line=dict(color=colors[i], width=2))
+    fig.add_trace(go.Scatter(
+        x=g.index,
+        y=g["share"] * 100,
+        mode="markers",
+        marker=dict(color=colors, size=10),
+        customdata=np.stack([g["name"], g["Control"], g["Variant"], g["p"]], axis=1),
+        hovertemplate="<b>%{customdata[0]}</b><br>Variant share %{y:.1f}%<br>"
+                      "Control %{customdata[1]:,} vs Variant %{customdata[2]:,}<br>"
+                      "p = %{customdata[3]:.1e}<extra></extra>",
+    ))
+    fig.add_hline(y=50, line_color="black", annotation_text="50% (plan)", annotation_position="top left")
+    fig.add_hline(y=total["share"] * 100, line_dash="dot", line_color=COLORS["Variant"],
+                  annotation_text=f"Total {total['share']:.2%}", annotation_position="bottom right")
+    looks = "looks even" if total["p"] >= SPLIT_ALPHA else "is already uneven"
+    joiner = "but" if total["p"] >= SPLIT_ALPHA else "and"
+    fig.update_layout(
+        title=f"{choice}: the total {looks} ({total['share']:.2%}), {joiner} {uneven[measure]} of {n_groups} "
+              "groups are uneven beyond luck",
+        xaxis=dict(title="40 groups (state · channel · device), sorted by Variant share",
+                   showticklabels=False),
+        yaxis=dict(title="Variant share (%)", ticksuffix="%"),
+        height=440,
+        margin=dict(t=60, b=40),
+        showlegend=False,
+    )
+    st.plotly_chart(fig, width="stretch")
+    st.caption(
+        ":red[●] uneven beyond luck (p < 0.001) · :gray[●] within luck. "
+        "Groups above and below 50% cancel out in the total."
+    )
+
+    with st.expander("Caveats & evidence", icon=":material/info:"):
+        st.markdown(
+            "- **Where people were split is unknown.** Throughput is fair only if they were split at quote start; "
+            "binds per click is our backup measure.\n"
+            "- **Consistent isn't the same as correct:** the numbers add up, but the tracking can't be verified. "
+            "The data is used exactly as given.\n"
+            f"- **Segments are small:** they can only detect lifts of {seg_mde.min():.0%}–{seg_mde.max():.0%}, "
+            "so segment results are signals, not proof, and \"no difference\" there means inconclusive.\n"
+            "- **Can't check from this data:** random assignment, a plan fixed before launch, duration and full weeks, "
+            "whether one person saw both versions, and whether anything else changed.\n"
+            "- **Found later (Q2):** the Variant got +3.4 pts more Red-tier traffic. It was missed here because "
+            "every single state was under the 2-pt limit."
+        )
+
+
 # ---------------------------------------------------------------- page
 def main() -> None:
     st.set_page_config(
@@ -267,7 +457,9 @@ def main() -> None:
     ])
     with tabs[0]:
         summary_tab(data)
-    for tab in tabs[1:]:
+    with tabs[1]:
+        trust_tab(data)
+    for tab in tabs[2:]:
         with tab:
             st.info("Coming next.", icon=":material/construction:")
 

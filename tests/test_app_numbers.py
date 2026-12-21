@@ -89,3 +89,56 @@ def test_page_runs_and_shows_summary_numbers():
     assert shown["Throughput lift, Variant vs Control"] == "+3.0%"
     assert shown["Throughput lift, Aggregator × Mobile"] == "+22.7%"
     assert shown["Variant share of clicks (should be 50%)"] == "49.75%"
+
+
+# ------------------------------------------------------------ Step 0 tab
+def test_data_checks_pass(data):
+    """Step 0, 0.2: complete, possible, sensible, matching all pass."""
+    assert all(app.data_checks(data).values())
+
+
+def test_split_totals(data):
+    """Step 0, 0.3: clicks 49.75% Variant (p ≈ 0.00005, uneven); quote starts 49.99% (p ≈ 0.91)."""
+    clicks = app.split_total(data, "Clicks")
+    starts = app.split_total(data, "Quote_Starts")
+    assert pct(clicks["share"], 2) == 49.75
+    assert clicks["p"] < app.SPLIT_ALPHA
+    assert round(clicks["p"], 5) == 0.00005
+    assert pct(starts["share"], 2) == 49.99
+    assert round(starts["p"], 2) == 0.91
+
+
+def test_split_inside_groups(data):
+    """Step 0, 0.3b: 30/40 groups uneven on clicks, 21/40 on quote starts, biggest gap ≈ 6.3 pts."""
+    clicks = app.split_groups(data, "Clicks")
+    starts = app.split_groups(data, "Quote_Starts")
+    assert len(clicks) == len(starts) == 40
+    assert clicks["uneven"].sum() == 30
+    assert starts["uneven"].sum() == 21
+    assert round((starts["share"] - 0.5).abs().max() * 100, 1) == 6.3
+
+
+def test_mix_gap(data):
+    """Step 0, 0.4: largest mix gap 1.2 pts."""
+    assert round(app.mix_gap(data), 1) == 1.2
+
+
+def test_mde(data):
+    """Step 0, 0.5: MDE ≈ 6% for the whole test, 8–14% for segments (Green worst)."""
+    assert pct(app.mde(data), 0) == 6
+    seg = app.segment_mdes(data)
+    assert pct(seg.min(), 0) == 8
+    assert pct(seg.max(), 0) == 14
+    assert seg.idxmax() == "Tier: Green"
+
+
+def test_page_shows_trust_numbers():
+    """The Step 0 cards show the expected numbers."""
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    assert not at.exception
+    shown = {m.label: m.value for m in at.metric}
+    assert shown[":material/database: Data checks"] == "4 / 4 pass"
+    assert shown[":material/ads_click: Variant share of clicks"] == "49.75%"
+    assert shown[":material/request_quote: Variant share of quote starts"] == "49.99%"
