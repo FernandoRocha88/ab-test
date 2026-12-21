@@ -317,3 +317,63 @@ def test_page_shows_national_numbers():
     at.slider(key="national_tp").set_value(6.0).run()
     assert not at.exception
     assert any("+1,800" in m.value for m in at.markdown)
+
+
+# ---------------------------------------------------------------- tab 4 · Scale or pull (Q4)
+def test_cost_per_policy(data):
+    """Q4, 4.2: CPP $1,213.34 → $1,162.58, −4.18% (−8.20% to +0.00%), p = 0.050."""
+    cp = app.cost_premium(data)
+    assert (round(cp["cpp_c"], 2), round(cp["cpp_v"], 2)) == (1213.34, 1162.58)
+    assert (pct(cp["cpp_change"], 2), pct(cp["cpp_low"], 2), pct(cp["cpp_high"], 2)) == (-4.18, -8.20, 0.00)
+    assert round(cp["cpp_p"], 3) == 0.050
+
+
+def test_why_cpp_moved(data):
+    """Q4, 4.3: cost per click $15.03 → $14.98 (−0.37%), binds per click +3.98%, clicks −1.00%."""
+    cp = app.cost_premium(data)
+    assert (round(cp["cpc_c"], 2), round(cp["cpc_v"], 2)) == (15.03, 14.98)
+    assert (pct(cp["cpc_change"], 2), pct(cp["bpc_change"], 2), pct(cp["clicks_change"], 2)) == (-0.37, 3.98, -1.00)
+
+
+def test_premium_per_policy(data):
+    """Q4, 4.4–4.6: PPP −0.98%; sign test 21/19, p 0.875, median +2.32%; channel groups; −0.2% same mix."""
+    cp = app.cost_premium(data)
+    assert (round(cp["ppp_c"], 2), round(cp["ppp_v"], 2), pct(cp["ppp_change"], 2)) == (4906.43, 4858.58, -0.98)
+    sign = app.ppp_sign_test(data)
+    assert (sign["higher"], sign["lower"], round(sign["p"], 3), pct(sign["median"], 2)) == (21, 19, 0.875, 2.32)
+    ch = app.ppp_by_channel_groups(data)
+    assert ch.loc["Aggregator", ["groups", "higher"]].tolist() == [20, 1]
+    assert ch.loc["Search", ["groups", "higher"]].tolist() == [20, 20]
+    assert (pct(ch.loc["Aggregator", "median"]), pct(ch.loc["Search", "median"])) == (-6.1, 6.5)
+    assert pct(app.ppp_same_mix(data)) == -0.2
+
+
+def test_segment_efficiency(data):
+    """Q4, 4.6: CPP and PPP change per segment."""
+    segs = app.segment_efficiency(data, [("Channel", "Aggregator"), ("Channel", "Search"),
+                                         ("Device", "Mobile"), ("Device", "Desktop")])
+    assert {s: pct(v) for s, v in segs["cpp_change"].items()} == {
+        "Aggregator": -10.6, "Search": 6.8, "Mobile": -14.3, "Desktop": 6.4}
+    assert {s: pct(v) for s, v in segs["ppp_change"].items()} == {
+        "Aggregator": -6.1, "Search": 6.8, "Mobile": -1.0, "Desktop": -0.8}
+
+
+def test_extra_premium_and_verdict(data):
+    """Q4, 4.7: +$2.19M premium/month (−$0.90M to +$5.40M); the rule gives "Don't scale nationally yet"."""
+    prem = app.extra_premium(data)
+    assert [round(prem[k] / 1e6, 2) for k in ["binds", "low", "high"]] == [2.19, -0.90, 5.40]
+    assert app.scale_or_pull(data) == "Don't scale nationally yet"
+
+
+def test_page_scale_views_run():
+    """The Q4 cards show the numbers, and every chart view renders."""
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    assert not at.exception
+    shown = {m.label: m.value for m in at.metric}
+    assert shown[":material/ads_click: Cost per click, Control → Variant"] == "$15.03 → $14.98"
+    assert shown[":material/attach_money: Extra premium per month, national"] == "+$2.2M"
+    for view in ["Cost per policy", "Premium per policy", "Throughput"]:
+        at.button_group(key="scale_metric").set_value(view).run()
+        assert not at.exception, view

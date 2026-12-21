@@ -38,6 +38,10 @@ BADGE = {
     "Differs": ("violet", ":material/compare_arrows:"),
     "Hint of difference": ("orange", ":material/error:"),
     "No evidence of difference": ("gray", ":material/drag_handle:"),
+    "No sign of change": ("gray", ":material/drag_handle:"),
+    "Scale": ("green", ":material/rocket_launch:"),
+    "Pull": ("red", ":material/block:"),
+    "Don't scale nationally yet": ("orange", ":material/pause_circle:"),
 }
 
 
@@ -864,6 +868,232 @@ def national_tab(data: pd.DataFrame) -> None:
         )
 
 
+# ---------------------------------------------------------------- tab 4 · Scale or pull (Q4)
+Q4_ALPHA = 0.05  # "clearly worse" = beyond luck at p < 0.05 (Q4-5)
+
+
+def totals_by_arm(df: pd.DataFrame) -> pd.DataFrame:
+    return df.groupby("Variant")[["Clicks", "Quote_Starts", "Binds", "Written_Premium", "Marketing Cost"]].sum()
+
+
+def cost_premium(df: pd.DataFrame) -> dict:
+    """CPP with its range (from bind uncertainty, cost a fixed bill), PPP, and why CPP moved (Q4, 4.2–4.4)."""
+    t = totals_by_arm(df)
+    c, v = t.loc["Control"], t.loc["Variant"]
+    cpp_c, cpp_v = c["Marketing Cost"] / c["Binds"], v["Marketing Cost"] / v["Binds"]
+    ratio = cpp_v / cpp_c
+    se = np.sqrt(1 / c["Binds"] + 1 / v["Binds"])
+    return {
+        "cpp_c": cpp_c, "cpp_v": cpp_v, "cpp_change": ratio - 1,
+        "cpp_low": ratio * np.exp(-1.96 * se) - 1, "cpp_high": ratio * np.exp(1.96 * se) - 1,
+        "cpp_p": 2 * stats.norm.sf(abs(np.log(ratio)) / se),
+        "ppp_c": c["Written_Premium"] / c["Binds"], "ppp_v": v["Written_Premium"] / v["Binds"],
+        "ppp_change": (v["Written_Premium"] / v["Binds"]) / (c["Written_Premium"] / c["Binds"]) - 1,
+        "cpc_c": c["Marketing Cost"] / c["Clicks"], "cpc_v": v["Marketing Cost"] / v["Clicks"],
+        "cpc_change": (v["Marketing Cost"] / v["Clicks"]) / (c["Marketing Cost"] / c["Clicks"]) - 1,
+        "bpc_change": (v["Binds"] / v["Clicks"]) / (c["Binds"] / c["Clicks"]) - 1,
+        "clicks_change": v["Clicks"] / c["Clicks"] - 1,
+    }
+
+
+def ppp_by_group(df: pd.DataFrame) -> pd.DataFrame:
+    """PPP change Variant vs Control inside each of the 40 State x Channel x Device groups."""
+    g = df.pivot_table(index=["State", "Channel", "Device"], columns="Variant",
+                       values=["Written_Premium", "Binds"], aggfunc="sum")
+    ppp_c = g[("Written_Premium", "Control")] / g[("Binds", "Control")]
+    ppp_v = g[("Written_Premium", "Variant")] / g[("Binds", "Variant")]
+    return (ppp_v / ppp_c - 1).rename("change").reset_index()
+
+
+def ppp_sign_test(df: pd.DataFrame) -> dict:
+    """Sign test across the 40 groups: is Variant PPP higher about half the time? (Q4, 4.5)"""
+    change = ppp_by_group(df)["change"]
+    higher, lower = int((change > 0).sum()), int((change < 0).sum())
+    return {"higher": higher, "lower": lower, "groups": len(change),
+            "p": stats.binomtest(higher, higher + lower, 0.5).pvalue, "median": change.median()}
+
+
+def ppp_by_channel_groups(df: pd.DataFrame) -> pd.DataFrame:
+    """Inside each channel: groups, groups where the Variant's PPP is higher, median change (Q4, 4.6)."""
+    g = ppp_by_group(df).groupby("Channel")["change"]
+    return pd.DataFrame({"groups": g.size(), "higher": g.apply(lambda s: int((s > 0).sum())),
+                         "median": g.median()})
+
+
+def ppp_same_mix(df: pd.DataFrame) -> float:
+    """Variant PPP change vs Control if the Variant's binds had Control's channel mix (Q4, 4.6)."""
+    t = df.groupby(["Channel", "Variant"])[["Written_Premium", "Binds"]].sum()
+    ppp_v = t.xs("Variant", level=1).eval("Written_Premium / Binds")
+    share_c = t.xs("Control", level=1)["Binds"] / t.xs("Control", level=1)["Binds"].sum()
+    return (ppp_v * share_c).sum() / cost_premium(df)["ppp_c"] - 1
+
+
+def segment_efficiency(df: pd.DataFrame, segments: list[tuple[str, str]]) -> pd.DataFrame:
+    """Throughput lift (with range), CPP and PPP for each segment, Control vs Variant (Q4, 4.6). Descriptive."""
+    rows = []
+    for dim, value in segments:
+        part = df[df[dim] == value]
+        tp, cp = lift(part), cost_premium(part)
+        rows.append({"segment": value, "tp_c": tp["rate_c"], "tp_v": tp["rate_v"], "tp_change": tp["lift"],
+                     "tp_low": tp["ci_low"], "tp_high": tp["ci_high"],
+                     "cpp_c": cp["cpp_c"], "cpp_v": cp["cpp_v"], "cpp_change": cp["cpp_change"],
+                     "ppp_c": cp["ppp_c"], "ppp_v": cp["ppp_v"], "ppp_change": cp["ppp_change"]})
+    return pd.DataFrame(rows).set_index("segment")
+
+
+def extra_premium(df: pd.DataFrame) -> dict:
+    """Q3's extra binds/month x the Variant's PPP (Q4, 4.7). Premium, not profit."""
+    proj, ppp_v = project_everyone(df), cost_premium(df)["ppp_v"]
+    return {k: proj[k] * ppp_v for k in ["binds", "low", "high"]}
+
+
+def scale_or_pull(df: pd.DataFrame) -> str:
+    """The rule fixed before calculating (Q4-5): throughput decides; CPP and PPP can only veto."""
+    tp, cp, sign = lift(df), cost_premium(df), ppp_sign_test(df)
+    cpp_worse = cp["cpp_low"] > 0
+    ppp_worse = sign["p"] < Q4_ALPHA and sign["lower"] > sign["higher"]
+    tp_label = funnel_label(tp["p_gap"], tp["lift"], Q1_ALPHA)
+    if tp_label == "Lose" or cpp_worse or ppp_worse:
+        return "Pull"
+    if tp_label == "Win":
+        return "Scale"
+    return "Don't scale nationally yet"
+
+
+def money(x: float, digits: int = 0) -> str:
+    return f"${x:,.{digits}f}"
+
+
+def money_m(x: float) -> str:
+    return f"{'+' if x >= 0 else '−'}${abs(x) / 1e6:,.1f}M"
+
+
+def scale_tab(data: pd.DataFrame) -> None:
+    tp, cp, sign = lift(data), cost_premium(data), ppp_sign_test(data)
+    verdict = scale_or_pull(data)
+    st.subheader("Don't scale nationally yet, but don't pull it: the sales gain is unproven, "
+                 "and cost and premium per policy are no worse.")
+    st.caption(
+        "Q4: Based on the data from above and marketing efficiency (Cost per Policy) and revenue efficiency "
+        "(Premium per Policy), should we scale this test nationally or pull it?"
+    )
+
+    rows = [
+        (":material/trending_up: **Throughput**", "decides",
+         f"{tp['rate_c']:.2%} → {tp['rate_v']:.2%}, **{pct(tp['lift'])}**",
+         f"95% range {pct(tp['ci_low'])} to {pct(tp['ci_high'])}",
+         lambda: badge(funnel_label(tp["p_gap"], tp["lift"], Q1_ALPHA))),
+        (":material/payments: **Cost per policy**", "can only veto",
+         f"{money(cp['cpp_c'])} → {money(cp['cpp_v'])}, **{pct(cp['cpp_change'])}**",
+         f"95% range {pct(cp['cpp_low'])} to {pct(cp['cpp_high'])}, p = {cp['cpp_p']:.3f}",
+         lambda: badge("Hint", "Hint: cheaper · no veto") if cp["cpp_change"] < 0 and cp["cpp_low"] <= 0
+         else badge("Lose", "Clearly worse · veto") if cp["cpp_low"] > 0 else badge("Inconclusive")),
+        (":material/receipt_long: **Premium per policy**", "can only veto",
+         f"{money(cp['ppp_c'])} → {money(cp['ppp_v'])}, **{pct(cp['ppp_change'])}**",
+         f"Higher in {sign['higher']} of {sign['groups']} groups (p = {sign['p']:.2f}); "
+         f"median group {pct(sign['median'])}",
+         lambda: badge("No sign of change", "No sign of change · no veto") if sign["p"] >= Q4_ALPHA
+         else badge("Lose", "Clearly worse · veto")),
+    ]
+    with st.container(border=True):
+        header = st.columns([2.2, 2.4, 3, 2.2])
+        for col, text in zip(header, ["Measure", "Control → Variant", "Could it be luck?", "Verdict"]):
+            col.caption(f"**{text}**")
+        for name, role, result, check, verdict_badge in rows:
+            cols = st.columns([2.2, 2.4, 3, 2.2], vertical_alignment="center")
+            cols[0].markdown(f"{name}  \n:gray[{role}]")
+            cols[1].markdown(result)
+            cols[2].markdown(check)
+            with cols[3]:
+                verdict_badge()
+        st.divider()
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.markdown("**Decision:**")
+            badge(verdict)
+        st.caption(
+            ":material/gavel: Rule fixed before calculating: **Scale** if throughput wins and nothing is clearly worse · "
+            "**Pull** if throughput loses, or cost or premium per policy is clearly worse (p < 0.05) · "
+            "otherwise **don't scale nationally yet** and look at where it works (5 · Deploy)."
+        )
+
+    premium = extra_premium(data)
+    col1, col2 = st.columns(2)
+    with col1, st.container(border=True, height="stretch"):
+        st.metric(":material/ads_click: Cost per click, Control → Variant",
+                  f"{money(cp['cpc_c'], 2)} → {money(cp['cpc_v'], 2)}", pct(cp["cpc_change"]),
+                  delta_color="off")
+        st.markdown(f"Same price for traffic, so the cheaper policy comes from **{pct(cp['bpc_change'])} binds "
+                    "per click**, not cheaper clicks.")
+    with col2, st.container(border=True, height="stretch"):
+        st.metric(":material/attach_money: Extra premium per month, national", money_m(premium["binds"]))
+        st.markdown(f"95% range **{money_m(premium['low'])} to {money_m(premium['high'])}**: Q3's "
+                    f"{binds(project_everyone(data)['binds'])} binds × {money(cp['ppp_v'])} per policy.")
+        st.caption("Premium, not profit: no claims data, and the routed customers are higher-risk.")
+
+    st.space()
+    segs = segment_efficiency(data, [("Channel", "Aggregator"), ("Channel", "Search"),
+                                     ("Device", "Mobile"), ("Device", "Desktop")])
+    views = {
+        "Throughput": ("tp", "{:.2%}", 1),
+        "Cost per policy": ("cpp", "${:,.0f}", -1),
+        "Premium per policy": ("ppp", "${:,.0f}", 1),
+    }
+    choice = st.segmented_control("Measure", list(views), default="Throughput", key="scale_metric") or "Throughput"
+    key, fmt, good = views[choice]
+    change = segs[f"{key}_change"]
+    colors = [COLORS["Win"] if v * good > 0 else COLORS["Lose"] for v in change]
+    error = None
+    if key == "tp":
+        error = dict(type="data", array=(segs["tp_high"] - change) * 100,
+                     arrayminus=(change - segs["tp_low"]) * 100, thickness=2, width=10)
+    fig = go.Figure(go.Bar(
+        x=segs.index, y=change * 100, marker_color=colors, error_y=error,
+        text=[pct(v) for v in change], textposition="inside",
+        customdata=[f"{fmt.format(c)} → {fmt.format(v)}" for c, v in zip(segs[f"{key}_c"], segs[f"{key}_v"])],
+        hovertemplate="%{x}: %{text}<br>Control → Variant: %{customdata}<extra></extra>",
+    ))
+    fig.add_hline(y=0, line_dash="dash", line_color="black")
+    channels = ppp_by_channel_groups(data)
+    if key == "tp":
+        up = [s for s in segs.index if segs.loc[s, "tp_change"] > 0]
+        down = [s for s in segs.index if segs.loc[s, "tp_change"] < 0]
+        title = f"{' and '.join(up)} sell more, {' and '.join(down)} less"
+        note = "Throughput lift with 95% ranges (tested in 2 · Segments)."
+    elif key == "cpp":
+        cheaper = segs[segs["cpp_change"] < 0]["cpp_change"].sort_values()
+        title = ("Policies are cheaper where the Variant sells more ("
+                 + ", ".join(f"{s} {pct(v)}" for s, v in cheaper.items()) + ")")
+        note = "Change in cost per policy; lower is better (green). Descriptive only, no ranges."
+    else:
+        title = (f"Premium per policy splits by channel: Aggregator {pct(segs.loc['Aggregator', 'ppp_change'])}, "
+                 f"Search {pct(segs.loc['Search', 'ppp_change'])}")
+        agg, srch = channels.loc["Aggregator"], channels.loc["Search"]
+        note = (f"Change in premium per policy; higher is better (green). Descriptive only, no ranges. "
+                f"Lower in {agg['groups'] - agg['higher']} of {agg['groups']} Aggregator groups, "
+                f"higher in {srch['higher']} of {srch['groups']} Search groups.")
+    fig.update_layout(title=title, yaxis_title=f"{choice}: change vs Control (%)", height=420,
+                      margin=dict(t=60, b=20), showlegend=False)
+    st.plotly_chart(fig, width="stretch")
+    st.caption(note)
+
+    with st.expander("Caveats & evidence", icon=":material/info:"):
+        st.markdown(
+            "- **Provisional:** the split was uneven beyond luck (see 0 · Trust).\n"
+            f"- **Cost per policy is borderline:** p = {cp['cpp_p']:.3f}, right on the luck line, so it's a hint, "
+            "not a win.\n"
+            f"- **Part of the spend gap is the split:** the Variant got {pct(cp['clicks_change'])} clicks, "
+            "a side effect of the uneven split, not something it earned.\n"
+            f"- **The premium check is weak:** groups have only ~100 binds each, so a real 1–2% change would be "
+            "hidden. \"No veto\" means no sign of a problem, not proven equal.\n"
+            f"- **The overall {pct(cp['ppp_change'])} is mostly mix:** with Control's channel mix it would be "
+            f"{pct(ppp_same_mix(data))}. The Variant sold more Aggregator policies, which carry lower premiums.\n"
+            "- **The channel split in premium per policy is a signal, not a finding** (descriptive only).\n"
+            "- **Premium isn't profit:** no claims data, and the routed customers are higher-risk.\n"
+            "- **Test population ≠ country:** 10 higher-risk states, Aggregator and Search traffic only.\n"
+            "- **Disclosure:** these segments were analysed in earlier work before our rules were set."
+        )
+
+
 # ---------------------------------------------------------------- page
 def main() -> None:
     st.set_page_config(
@@ -905,7 +1135,9 @@ def main() -> None:
         segments_tab(data)
     with tabs[4]:
         national_tab(data)
-    for tab in tabs[5:]:
+    with tabs[5]:
+        scale_tab(data)
+    for tab in tabs[6:]:
         with tab:
             st.info("Coming next.", icon=":material/construction:")
 
