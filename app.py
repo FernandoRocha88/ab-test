@@ -554,7 +554,7 @@ def funnel_tab(data: pd.DataFrame) -> None:
         st.caption("The deciding measure: could still be luck.")
     with col2, st.container(border=True, height="stretch"):
         st.metric(":material/shopping_cart: Bind Start Rate",
-                  f"{bs['rate_v']:.1%}", f"{pct(bs['lift'], 2)} vs {bs['rate_c']:.1%}")
+                  f"{bs['rate_v']:.1%}", f"{pct(bs['lift'])} vs {bs['rate_c']:.1%}")
         badge(funnel_label(bs["p_gap"], bs["lift"], Q1_ALPHA))
         st.caption("Real, but not yet shown to turn into more policies.")
     with col3, st.container(border=True, height="stretch"):

@@ -214,6 +214,8 @@ def test_page_shows_funnel_and_selector_works():
     shown = {m.label: m.value for m in at.metric}
     assert shown[":material/conversion_path: Throughput (binds ÷ quote starts)"] == "3.77%"
     assert shown[":material/shopping_cart: Bind Start Rate"] == "30.8%"
+    deltas = {m.label: m.delta for m in at.metric}
+    assert deltas[":material/shopping_cart: Bind Start Rate"] == "+3.8% vs 29.7%"  # same rounding as the chart title
     assert shown[":material/devices: Bind Complete Rate, by device"] == "Mobile +12.1% · Desktop −11.4%"
     for seg in ["Mobile", "Desktop", "Aggregator", "Search", "Overall"]:
         at.button_group(key="funnel_segment").set_value(seg).run()
