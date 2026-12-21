@@ -23,6 +23,8 @@ COLORS = {
     "Win": "#2E7D32",
     "Lose": "#C62828",
     "Hint": "#EF6C00",
+    "Hint up": "#EF6C00",
+    "Hint down": "#EF6C00",
     "Inconclusive": "#9AA0A6",
 }
 
@@ -33,6 +35,9 @@ BADGE = {
     "Hint": ("orange", ":material/error:"),
     "Inconclusive": ("gray", ":material/help:"),
     "Provisional": ("orange", ":material/warning:"),
+    "Differs": ("violet", ":material/compare_arrows:"),
+    "Hint of difference": ("orange", ":material/error:"),
+    "No evidence of difference": ("gray", ":material/drag_handle:"),
 }
 
 
@@ -64,6 +69,8 @@ def lift(df: pd.DataFrame, num: str = "Binds", den: str = "Quote_Starts") -> dic
         "ci_low": ratio * np.exp(-1.96 * se) - 1,
         "ci_high": ratio * np.exp(1.96 * se) - 1,
         "p": 2 * stats.norm.sf(abs(np.log(ratio) / se)),
+        "log_ratio": np.log(ratio),
+        "se_log": se,
         "p_gap": 2 * stats.norm.sf(abs(
             (rate_v - rate_c) / np.sqrt(rate_c * (1 - rate_c) / n_c + rate_v * (1 - rate_v) / n_v)
         )),
@@ -227,6 +234,65 @@ def funnel_label(p_gap: float, lift_value: float, bar: float) -> str:
     if p_gap < Q1_ALPHA:
         return "Hint"
     return "Inconclusive"
+
+
+# ---------------------------------------------------------------- Q2 segments
+Q2_SEGMENTS = {"Channel": ["Aggregator", "Search"], "Device": ["Mobile", "Desktop"],
+               "Tier": ["Red", "Yellow", "Green"]}
+Q2_BAR = 0.05 / 10  # 10 tests: 7 segments + 3 interactions (Q2-3)
+
+
+def segment_label(p: float, lift_value: float) -> str:
+    """Q2 labels: Win/Lose below 0.005, Hint up/down below 0.05, else Inconclusive."""
+    if p < Q2_BAR:
+        return "Win" if lift_value > 0 else "Lose"
+    if p < Q1_ALPHA:
+        return "Hint up" if lift_value > 0 else "Hint down"
+    return "Inconclusive"
+
+
+def segment_table(df: pd.DataFrame) -> pd.DataFrame:
+    """Throughput lift for each of the 7 segments, with p (log ratio) and label, as in Q2 (2.3, 2.4)."""
+    rows = []
+    for dim, values in Q2_SEGMENTS.items():
+        for value in values:
+            r = lift(df[df[dim] == value])
+            rows.append({"dimension": dim, "segment": value, **r, "label": segment_label(r["p"], r["lift"])})
+    return pd.DataFrame(rows).set_index("segment")
+
+
+def interaction_tests(seg: pd.DataFrame) -> pd.DataFrame:
+    """Does the lift differ within each dimension? z-test for 2 segments, Cochran's Q for 3 (2.5)."""
+    rows = []
+    for dim, values in Q2_SEGMENTS.items():
+        s = seg.loc[values]
+        if len(values) == 2:
+            a, b = s.iloc[0], s.iloc[1]
+            stat = (a["log_ratio"] - b["log_ratio"]) / np.sqrt(a["se_log"] ** 2 + b["se_log"] ** 2)
+            p = 2 * stats.norm.sf(abs(stat))
+        else:
+            w = 1 / s["se_log"] ** 2
+            mean = (w * s["log_ratio"]).sum() / w.sum()
+            stat = (w * (s["log_ratio"] - mean) ** 2).sum()
+            p = stats.chi2.sf(stat, len(values) - 1)
+        label = "Differs" if p < Q2_BAR else "Hint of difference" if p < Q1_ALPHA else "No evidence of difference"
+        rows.append({"dimension": dim, "stat": stat, "p": p, "label": label})
+    return pd.DataFrame(rows).set_index("dimension")
+
+
+def two_way(df: pd.DataFrame, rows: str, cols: str) -> pd.DataFrame:
+    """Throughput lift for every rows x cols cell (descriptive only, Q2-6)."""
+    out = []
+    for (a, b), part in df.groupby([rows, cols]):
+        out.append({rows: a, cols: b, **lift(part)})
+    return pd.DataFrame(out)
+
+
+def tier_mix_gap(df: pd.DataFrame) -> pd.Series:
+    """Variant minus Control share of quote starts (pts) by tier (2.1)."""
+    counts = df.groupby(["Tier", "Variant"])["Quote_Starts"].sum().unstack()
+    shares = (counts / counts.sum() * 100).round(1)
+    return shares["Variant"] - shares["Control"]
 
 
 def binds(x: float) -> str:
@@ -567,6 +633,124 @@ def funnel_tab(data: pd.DataFrame) -> None:
         )
 
 
+def segments_tab(data: pd.DataFrame) -> None:
+    st.subheader(
+        "Device and channel drive the result: Mobile and Aggregator win, Desktop loses; tiers show no difference."
+    )
+    st.caption(
+        "Q2: How did the test perform in terms of throughput broken out by marketing channel, state profitability "
+        "tier, and device? Are there specific segments where the test performs significantly better or worse?"
+    )
+
+    seg = segment_table(data)
+    inter = interaction_tests(seg)
+    overall = lift(data)
+
+    def lifts_text(dim: str) -> str:
+        return " vs ".join(f"{name} {pct(seg.loc[name, 'lift'])}" for name in Q2_SEGMENTS[dim])
+
+    cards = [
+        ("Device", ":material/devices:", "Lift differs by device"),
+        ("Channel", ":material/ads_click:", "Lift differs by channel"),
+        ("Tier", ":material/map:", "Lift by profitability tier"),
+    ]
+    for col, (dim, icon, title) in zip(st.columns(3), cards):
+        with col, st.container(border=True, height="stretch"):
+            st.markdown(f"#### {icon} {title}")
+            st.markdown(lifts_text(dim))
+            badge(inter.loc[dim, "label"])
+            st.caption(f"Is the gap between them luck? {p_text(inter.loc[dim, 'p'])}")
+
+    col_a, col_b = st.columns(2)
+    with col_a:
+        order = [s for dim in Q2_SEGMENTS for s in Q2_SEGMENTS[dim]][::-1]  # top to bottom on the chart
+        t = seg.loc[order]
+        names = [f"{t.loc[s, 'dimension']}: {s}" for s in order]
+        fig = go.Figure(go.Scatter(
+            x=t["lift"] * 100, y=names, mode="markers",
+            marker=dict(size=14, color=[COLORS[lab] for lab in t["label"]]),
+            error_x=dict(type="data", symmetric=False, array=(t["ci_high"] - t["lift"]) * 100,
+                         arrayminus=(t["lift"] - t["ci_low"]) * 100, thickness=2, width=8),
+            customdata=np.stack([t["rate_c"] * 100, t["rate_v"] * 100, t["ci_low"] * 100,
+                                 t["ci_high"] * 100, t["p"], t["label"]], axis=1),
+            hovertemplate="<b>%{y}</b><br>Throughput %{customdata[0]:.2f}% → %{customdata[1]:.2f}%"
+                          "<br>Lift %{x:+.1f}% (95% range %{customdata[2]:+.1f}% to %{customdata[3]:+.1f}%)"
+                          "<br>p = %{customdata[4]:.5f} · %{customdata[5]}<extra></extra>",
+        ))
+        fig.add_vline(x=0, line_dash="dash", line_color="black")
+        fig.add_vline(x=overall["lift"] * 100, line_dash="dot", line_color=COLORS["Variant"],
+                      annotation_text=f"Overall {pct(overall['lift'])}", annotation_position="top")
+        fig.update_layout(
+            title="Mobile and Aggregator win, Desktop loses; no tier is clear",
+            xaxis=dict(title="Throughput lift, Variant vs Control (95% range)", ticksuffix="%"),
+            height=440, margin=dict(t=60, b=20), showlegend=False,
+        )
+        st.plotly_chart(fig, width="stretch")
+        st.caption(
+            ":green[●] Win · :red[●] Lose · :orange[●] Hint · :gray[●] Inconclusive. "
+            "Beyond luck at p < 0.005 (strict bar for 10 tests); 0.005–0.05 is a Hint."
+        )
+
+    with col_b:
+        cuts = {
+            "Channel × Device": ("Channel", "Device"),
+            "Tier × Device": ("Tier", "Device"),
+            "Tier × Channel": ("Tier", "Channel"),
+        }
+        choice = st.segmented_control("Two-way cut", list(cuts), default="Channel × Device",
+                                      key="segments_cut") or "Channel × Device"
+        rows, cols = cuts[choice]
+        cells = two_way(data, rows, cols)
+        row_order = [r for r in Q2_SEGMENTS[rows]]
+        col_order = [c for c in Q2_SEGMENTS[cols]]
+        grid = cells.pivot(index=rows, columns=cols, values="lift").loc[row_order, col_order] * 100
+        low = cells.pivot(index=rows, columns=cols, values="ci_low").loc[row_order, col_order] * 100
+        high = cells.pivot(index=rows, columns=cols, values="ci_high").loc[row_order, col_order] * 100
+        limit = float(np.abs(grid.to_numpy()).max())
+        fig = go.Figure(go.Heatmap(
+            z=grid.to_numpy(), x=col_order, y=row_order,
+            colorscale=[[0, COLORS["Lose"]], [0.5, "#FFFFFF"], [1, COLORS["Win"]]],
+            zmin=-limit, zmax=limit, showscale=False,
+            text=[[pct(v / 100) for v in row] for row in grid.to_numpy()],
+            texttemplate="%{text}", textfont=dict(size=18),
+            customdata=np.stack([low.to_numpy(), high.to_numpy()], axis=-1),
+            hovertemplate="%{y} × %{x}: %{text}<br>95% range %{customdata[0]:+.1f}% to "
+                          "%{customdata[1]:+.1f}%<extra></extra>",
+        ))
+        best, worst = cells.loc[cells["lift"].idxmax()], cells.loc[cells["lift"].idxmin()]
+        up = [c for c in col_order if (grid[c] > 0).all()]
+        down = [c for c in col_order if (grid[c] < 0).all()]
+        if rows == "Tier" and up and down:  # the same pattern repeats in every tier
+            title = f"{up[0]} up and {down[0]} down in every tier"
+        else:
+            title = (f"Best {best[rows]} × {best[cols]} {pct(best['lift'])}, "
+                     f"worst {worst[rows]} × {worst[cols]} {pct(worst['lift'])}")
+        fig.update_layout(
+            title=title, height=380, margin=dict(t=60, b=20),
+            yaxis=dict(autorange="reversed"),
+        )
+        st.plotly_chart(fig, width="stretch")
+        st.caption("Throughput lift per cell. Descriptive only: these cuts support the findings on the left "
+                   "but aren't tested findings themselves (Q2-6).")
+
+    gaps = tier_mix_gap(data)
+    with st.expander("Caveats & evidence", icon=":material/info:"):
+        st.markdown(
+            "- **Provisional:** the split was uneven beyond luck (see 0 · Trust).\n"
+            f"- **Tier mix is uneven:** the Variant got {gaps['Red']:+.1f} pts more Red-tier traffic and "
+            f"{gaps['Yellow']:+.1f} pts Yellow. The effect looks small, because Control throughput is nearly equal "
+            "across tiers, but it wasn't adjusted for.\n"
+            "- **Channel mix is uneven inside tiers** (Green's Variant has +4.2 pts more Aggregator), "
+            "which could pull Green's lift down by about 1.5%.\n"
+            f"- **Segments are small:** they can only detect lifts of {segment_mdes(data).min():.0%}–"
+            f"{segment_mdes(data).max():.0%}, so \"inconclusive\" means we can't tell, not \"no effect\". "
+            "Green has only 2 states.\n"
+            "- **Two-way cuts are descriptive only.**\n"
+            "- **Disclosure:** these segments were analysed in earlier work before our rules were set, so the results "
+            "need confirming in a new test before full deployment."
+        )
+
+
 # ---------------------------------------------------------------- page
 def main() -> None:
     st.set_page_config(
@@ -604,7 +788,9 @@ def main() -> None:
         trust_tab(data)
     with tabs[2]:
         funnel_tab(data)
-    for tab in tabs[3:]:
+    with tabs[3]:
+        segments_tab(data)
+    for tab in tabs[4:]:
         with tab:
             st.info("Coming next.", icon=":material/construction:")
 

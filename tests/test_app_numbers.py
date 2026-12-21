@@ -218,3 +218,68 @@ def test_page_shows_funnel_and_selector_works():
     for seg in ["Mobile", "Desktop", "Aggregator", "Search", "Overall"]:
         at.button_group(key="funnel_segment").set_value(seg).run()
         assert not at.exception, seg
+
+
+# ------------------------------------------------------------ Q2 segments tab
+def test_segment_lifts_and_labels(data):
+    """Q2, 2.3–2.4: lift, CI, p-value (log ratio) and label for the 7 segments."""
+    seg = app.segment_table(data)
+    expected = {  # lift %, CI low %, CI high %, p, label
+        "Aggregator": (10.3, 4.3, 16.5, 0.00053, "Win"),
+        "Search": (-6.5, -12.4, -0.3, 0.04087, "Hint down"),
+        "Mobile": (18.4, 11.5, 25.7, 0.00000, "Win"),
+        "Desktop": (-10.2, -15.4, -4.8, 0.00035, "Lose"),
+        "Red": (6.0, -0.6, 13.0, 0.07419, "Inconclusive"),
+        "Yellow": (3.0, -3.8, 10.3, 0.39312, "Inconclusive"),
+        "Green": (-4.2, -13.2, 5.6, 0.38597, "Inconclusive"),
+    }
+    for name, (lf, lo, hi, p, label) in expected.items():
+        r = seg.loc[name]
+        assert (pct(r["lift"]), pct(r["ci_low"]), pct(r["ci_high"])) == (lf, lo, hi), name
+        assert round(r["p"], 5) == p, name
+        assert r["label"] == label, name
+
+
+def test_interactions(data):
+    """Q2, 2.5: lift differs by channel and device, not by tier."""
+    inter = app.interaction_tests(app.segment_table(data))
+    assert round(inter.loc["Channel", "stat"], 2) == 3.80
+    assert round(inter.loc["Channel", "p"], 6) == 0.000142
+    assert round(inter.loc["Device", "stat"], 2) == 6.45
+    assert inter.loc["Device", "p"] == pytest.approx(1.2e-10, rel=0.05)
+    assert round(inter.loc["Tier", "stat"], 2) == 2.89
+    assert round(inter.loc["Tier", "p"], 2) == 0.24
+    assert inter["label"].to_dict() == {"Channel": "Differs", "Device": "Differs",
+                                        "Tier": "No evidence of difference"}
+
+
+@pytest.mark.parametrize("rows, cols, expected", [
+    ("Channel", "Device", {("Aggregator", "Desktop"): -2.80, ("Aggregator", "Mobile"): 22.75,
+                           ("Search", "Desktop"): -17.99, ("Search", "Mobile"): 10.56}),
+    ("Tier", "Device", {("Red", "Desktop"): -6.58, ("Red", "Mobile"): 21.30,
+                        ("Yellow", "Desktop"): -11.18, ("Yellow", "Mobile"): 18.42,
+                        ("Green", "Desktop"): -17.50, ("Green", "Mobile"): 11.79}),
+    ("Tier", "Channel", {("Red", "Aggregator"): 12.62, ("Red", "Search"): -3.21,
+                         ("Yellow", "Aggregator"): 9.18, ("Yellow", "Search"): -6.44,
+                         ("Green", "Aggregator"): 6.29, ("Green", "Search"): -14.05}),
+])
+def test_two_way_cells(data, rows, cols, expected):
+    """Q2, 2.6a and 2.6b: lift per cell of the three two-way cuts."""
+    cells = app.two_way(data, rows, cols).set_index([rows, cols])
+    assert {k: pct(v, 2) for k, v in cells["lift"].items()} == expected
+
+
+def test_tier_mix_gap(data):
+    """Q2, 2.1: Variant +3.4 pts Red, −2.8 Yellow, −0.6 Green."""
+    assert app.tier_mix_gap(data).round(1).to_dict() == {"Green": -0.6, "Red": 3.4, "Yellow": -2.8}
+
+
+def test_page_segments_cuts_run():
+    """Every two-way cut renders without errors."""
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    assert not at.exception
+    for cut in ["Tier × Device", "Tier × Channel", "Channel × Device"]:
+        at.button_group(key="segments_cut").set_value(cut).run()
+        assert not at.exception, cut
