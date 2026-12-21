@@ -283,3 +283,37 @@ def test_page_segments_cuts_run():
     for cut in ["Tier × Device", "Tier × Channel", "Channel × Device"]:
         at.button_group(key="segments_cut").set_value(cut).run()
         assert not at.exception, cut
+
+
+# ---------------------------------------------------------------- tab 3 · National (Q3)
+def test_national_yearly(data):
+    """Q3, 3.4: +5,400 binds/year (−2,222 to +13,349) if the effect holds."""
+    proj = app.project_everyone(data)
+    assert (round(proj["binds"] * 12), round(proj["low"] * 12), round(proj["high"] * 12)) == (5400, -2222, 13349)
+
+
+def test_national_what_if(data):
+    """The sliders scale the baseline; the lift and its range stay the test's."""
+    base = app.project_everyone(data)
+    double = app.project_everyone(data, quote_starts=1_000_000, throughput=0.03)
+    assert double["baseline_binds"] == 30_000
+    for key in ["binds", "low", "high"]:
+        assert double[key] == pytest.approx(2 * base[key])
+    assert app.project_everyone(data, quote_starts=500_000, throughput=0.06)["baseline_binds"] == 30_000
+    assert double["lift"] == base["lift"]
+
+
+def test_page_shows_national_numbers():
+    """The Q3 cards show +450/month, +5,400/year and +3.0%, and the sliders run."""
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    assert not at.exception
+    shown = {m.label: m.value for m in at.metric}
+    assert shown[":material/add_circle: Extra binds per month"] == "+450"
+    assert shown[":material/calendar_month: Extra binds per year"] == "+5,400"
+    assert shown[":material/percent: Throughput lift used"] == "+3.0%"
+    at.slider(key="national_qs").set_value(1_000_000).run()
+    at.slider(key="national_tp").set_value(6.0).run()
+    assert not at.exception
+    assert any("+1,800" in m.value for m in at.markdown)

@@ -97,13 +97,15 @@ NATIONAL_QUOTE_STARTS = 500_000
 NATIONAL_THROUGHPUT = 0.03
 
 
-def project_everyone(df: pd.DataFrame) -> dict:
+def project_everyone(df: pd.DataFrame, quote_starts: float = NATIONAL_QUOTE_STARTS,
+                     throughput: float = NATIONAL_THROUGHPUT) -> dict:
     """Extra binds/month if everyone gets the Variant (notebook Q3, step 3.3).
 
     Baseline 500K x 3% = 15,000 binds, times the overall relative lift and its 95% CI.
+    quote_starts and throughput are the case's assumptions; the "What if" sliders change them.
     """
     result = lift(df)
-    baseline = NATIONAL_QUOTE_STARTS * NATIONAL_THROUGHPUT
+    baseline = quote_starts * throughput
     return {
         "baseline_binds": baseline,
         "lift": result["lift"],
@@ -751,6 +753,117 @@ def segments_tab(data: pd.DataFrame) -> None:
         )
 
 
+# ---------------------------------------------------------------- tab 3 · National (Q3)
+def national_chart(proj: dict, title: str) -> go.Figure:
+    """Binds/month without and with the Variant, with the 95% range and a line at the baseline."""
+    base = proj["baseline_binds"]
+    fig = go.Figure(go.Bar(
+        x=["Without the Variant", "With the Variant"],
+        y=[base, base + proj["binds"]],
+        marker_color=[COLORS["Control"], COLORS["Variant"]],
+        error_y=dict(type="data", array=[0, proj["high"] - proj["binds"]],
+                     arrayminus=[0, proj["binds"] - proj["low"]], thickness=2, width=14),
+        text=[f"{base:,.0f}", f"{base + proj['binds']:,.0f}"],
+        textposition="inside",
+        customdata=[
+            "Baseline: no change",
+            f"{binds(proj['binds'])} binds/month<br>95% range {base + proj['low']:,.0f} to "
+            f"{base + proj['high']:,.0f} ({binds(proj['low'])} to {binds(proj['high'])})",
+        ],
+        hovertemplate="%{x}: %{y:,.0f} binds/month<br>%{customdata}<extra></extra>",
+    ))
+    fig.add_hline(y=base, line_dash="dash", line_color="black",
+                  annotation_text=f"Baseline {base:,.0f}", annotation_position="top left")
+    top = base + proj["high"]
+    fig.update_layout(
+        title=title, yaxis_title="Binds per month (national)",
+        yaxis=dict(range=[0, top * 1.08]), height=420, margin=dict(t=60, b=20), showlegend=False,
+    )
+    return fig
+
+
+def national_cards(proj: dict) -> None:
+    col1, col2, col3 = st.columns(3)
+    with col1, st.container(border=True, height="stretch"):
+        st.metric(":material/add_circle: Extra binds per month", binds(proj["binds"]))
+        st.markdown(f"95% range **{binds(proj['low'])} to {binds(proj['high'])}**")
+        badge("Hint", "Can't rule out zero")
+    with col2, st.container(border=True, height="stretch"):
+        st.metric(":material/calendar_month: Extra binds per year", binds(proj["binds"] * 12))
+        st.markdown(f"95% range **{binds(proj['low'] * 12)} to {binds(proj['high'] * 12)}**")
+        st.caption("Only if the effect holds all year (no novelty effect).")
+    with col3, st.container(border=True, height="stretch"):
+        st.metric(":material/percent: Throughput lift used", pct(proj["lift"]))
+        st.markdown(f"Applied to **{proj['baseline_binds']:,.0f}** binds/month without the Variant.")
+        st.caption("We apply the relative lift, because test traffic converts better than the national average.")
+
+
+def national_tab(data: pd.DataFrame) -> None:
+    proj = project_everyone(data)
+    overall = lift(data)
+    st.subheader(
+        f"A national rollout would add about {binds(proj['binds'])} binds a month, but we can't rule out zero."
+    )
+    st.caption(
+        "Q3: If we rolled this out nationally, what would be the expected incremental bind impact based on current "
+        "results? Assume we get 500K quote starts countrywide per month and have an average throughput of 3%."
+    )
+
+    national_cards(proj)
+    st.plotly_chart(
+        national_chart(proj, f"{binds(proj['binds'])} binds/month expected, but the range crosses zero"),
+        width="stretch",
+    )
+    st.caption(
+        f"500K quote starts × 3% = {proj['baseline_binds']:,.0f} binds/month, × the test's {pct(proj['lift'])} "
+        f"lift. Whisker = 95% range ({pct(overall['ci_low'])} to {pct(overall['ci_high'])}): it dips below the "
+        f"baseline, so the gain might be zero. Test traffic converts at {overall['rate_c']:.2%} vs the national "
+        "3%, so we project the relative lift, not the raw gap."
+    )
+
+    with st.expander("What if the national numbers differ?", icon=":material/tune:"):
+        st.caption("The sliders change our assumptions about the country, not the test result: "
+                   "the lift and its range always come from the test.")
+        left, right = st.columns(2)
+        quote_starts = left.slider("Quote starts per month", 100_000, 1_000_000, NATIONAL_QUOTE_STARTS,
+                                   step=50_000, format="%d", key="national_qs")
+        throughput = right.slider("Baseline throughput (%)", 1.0, 6.0, NATIONAL_THROUGHPUT * 100,
+                                  step=0.1, format="%.1f%%", key="national_tp") / 100
+        what_if = project_everyone(data, quote_starts, throughput)
+        st.markdown(
+            f"**{quote_starts:,.0f}** quote starts × **{throughput:.1%}** = "
+            f"**{what_if['baseline_binds']:,.0f}** binds/month → **{binds(what_if['binds'])}** extra "
+            f"(range {binds(what_if['low'])} to {binds(what_if['high'])}); "
+            f"**{binds(what_if['binds'] * 12)}** a year if it holds."
+        )
+        st.plotly_chart(
+            national_chart(what_if, f"What if: {binds(what_if['binds'])} binds/month, "
+                                    f"range {binds(what_if['low'])} to {binds(what_if['high'])}"),
+            width="stretch", key="national_what_if_chart",
+        )
+
+    seg = segment_table(data)
+    gaps = tier_mix_gap(data)
+    with st.expander("Caveats & evidence", icon=":material/info:"):
+        st.markdown(
+            f"- **Inconclusive:** the range includes zero. The test could detect a lift of about {mde(data):.0%}, "
+            "so a real ~3% gain may be there but hidden.\n"
+            f"- **Provisional:** the split was uneven beyond luck, and the Variant got {gaps['Red']:+.1f} pts more "
+            "Red-tier traffic (see 0 · Trust). Neither was adjusted for.\n"
+            "- **Test population ≠ country:** 10 higher-risk states, Aggregator and Search traffic only.\n"
+            f"- **Mix matters:** the {pct(overall['lift'])} averages opposite effects (Mobile "
+            f"{pct(seg.loc['Mobile', 'lift'])}, Desktop {pct(seg.loc['Desktop', 'lift'])}, Aggregator "
+            f"{pct(seg.loc['Aggregator', 'lift'])}, Search {pct(seg.loc['Search', 'lift'])}). "
+            "A different national mix gives a different lift.\n"
+            "- **Assumptions:** the 500K quote starts are unaffected by the Variant; the lift is proportional to the "
+            "baseline; the yearly figure assumes no novelty effect.\n"
+            "- **What the range covers:** only chance in the test. It doesn't cover the country differing from these "
+            "10 states, so the real uncertainty is wider.\n"
+            "- **Rollout must be possible:** BW must be able to write policies in every state, and routing must be "
+            "switchable by channel and device. Neither is confirmed."
+        )
+
+
 # ---------------------------------------------------------------- page
 def main() -> None:
     st.set_page_config(
@@ -790,7 +903,9 @@ def main() -> None:
         funnel_tab(data)
     with tabs[3]:
         segments_tab(data)
-    for tab in tabs[4:]:
+    with tabs[4]:
+        national_tab(data)
+    for tab in tabs[5:]:
         with tab:
             st.info("Coming next.", icon=":material/construction:")
 
