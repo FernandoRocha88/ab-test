@@ -42,6 +42,11 @@ BADGE = {
     "Scale": ("green", ":material/rocket_launch:"),
     "Pull": ("red", ":material/block:"),
     "Don't scale nationally yet": ("orange", ":material/pause_circle:"),
+    "Deploy in stages": ("green", ":material/rocket_launch:"),
+    "Test further": ("orange", ":material/science:"),
+    "Keep Control: no proven benefit": ("gray", ":material/pause_circle:"),
+    "Keep Control: harm": ("red", ":material/block:"),
+    "Watch": ("orange", ":material/visibility:"),
 }
 
 
@@ -964,8 +969,8 @@ def money(x: float, digits: int = 0) -> str:
     return f"${x:,.{digits}f}"
 
 
-def money_m(x: float) -> str:
-    return f"{'+' if x >= 0 else '−'}${abs(x) / 1e6:,.1f}M"
+def money_m(x: float, digits: int = 1) -> str:
+    return f"{'+' if x >= 0 else '−'}${abs(x) / 1e6:,.{digits}f}M"
 
 
 def scale_tab(data: pd.DataFrame) -> None:
@@ -1094,6 +1099,206 @@ def scale_tab(data: pd.DataFrame) -> None:
         )
 
 
+# ---------------------------------------------------------------- tab 5 · Deploy (Q5)
+ACTION_COLORS = {
+    "Deploy in stages": COLORS["Win"],
+    "Test further": COLORS["Hint"],
+    "Keep Control: no proven benefit": COLORS["Inconclusive"],
+    "Keep Control: harm": COLORS["Lose"],
+}
+
+
+def deploy_actions(df: pd.DataFrame) -> pd.DataFrame:
+    """The Q5 rule per Channel x Device cell, from the Q2 labels (5.0, 5.1).
+
+    Both channel and device Win -> deploy; neither Wins -> keep Control (harm);
+    one Win -> test further if the cell lift is positive, else keep Control (no proven benefit).
+    """
+    labels = segment_table(df)["label"]
+    total_qs = df["Quote_Starts"].sum()
+    rows = []
+    for (channel, device), part in df.groupby(["Channel", "Device"]):
+        cell = lift(part)
+        wins = (labels[channel] == "Win") + (labels[device] == "Win")
+        if wins == 2:
+            action = "Deploy in stages"
+        elif wins == 0:
+            action = "Keep Control: harm"
+        elif cell["lift"] > 0:
+            action = "Test further"
+        else:
+            action = "Keep Control: no proven benefit"
+        rows.append({"Channel": channel, "Device": device, "action": action,
+                     "share": part["Quote_Starts"].sum() / total_qs, **cell})
+    return pd.DataFrame(rows).set_index(["Channel", "Device"])
+
+
+def extra_binds(df: pd.DataFrame) -> dict:
+    """Variant binds − Variant quote starts × Control throughput, with a range from the lift CI (5.2)."""
+    r = lift(df)
+    g = df.groupby("Variant")[["Binds", "Quote_Starts"]].sum()
+    expected = g.loc["Variant", "Quote_Starts"] * r["rate_c"]
+    return {"extra": g.loc["Variant", "Binds"] - expected, "low": expected * r["ci_low"],
+            "high": expected * r["ci_high"], "expected": expected}
+
+
+def target_money(df: pd.DataFrame) -> dict:
+    """CPP, PPP, premium per quote start and net premium for a group, Control vs Variant (5.3). Descriptive."""
+    t = df.groupby("Variant")[["Quote_Starts", "Binds", "Written_Premium", "Marketing Cost"]].sum()
+    out = {}
+    for arm, key in [("Control", "c"), ("Variant", "v")]:
+        out[f"cpp_{key}"] = t.loc[arm, "Marketing Cost"] / t.loc[arm, "Binds"]
+        out[f"ppp_{key}"] = t.loc[arm, "Written_Premium"] / t.loc[arm, "Binds"]
+        out[f"pqs_{key}"] = t.loc[arm, "Written_Premium"] / t.loc[arm, "Quote_Starts"]
+    for m in ["cpp", "ppp", "pqs"]:
+        out[f"{m}_change"] = out[f"{m}_v"] / out[f"{m}_c"] - 1
+    out["net_premium"] = (out["pqs_v"] - out["pqs_c"]) * t.loc["Variant", "Quote_Starts"]
+    out["extra_policies_premium"] = extra_binds(df)["extra"] * out["ppp_v"]
+    g = df.groupby(["State", "Variant"])[["Written_Premium", "Binds"]].sum()
+    ppp_state = (g["Written_Premium"] / g["Binds"]).unstack()
+    out["states_lower"] = int((ppp_state["Variant"] < ppp_state["Control"]).sum())
+    out["states"] = len(ppp_state)
+    return out
+
+
+def action_grid(actions: pd.DataFrame) -> go.Figure:
+    channels, devices = Q2_SEGMENTS["Channel"], Q2_SEGMENTS["Device"]
+    fig = go.Figure()
+    xs, ys, hover = [], [], []
+    for i, channel in enumerate(channels):
+        for j, device in enumerate(devices):
+            cell = actions.loc[(channel, device)]
+            fig.add_shape(type="rect", x0=j, x1=j + 1, y0=-i - 1, y1=-i, line=dict(color="white", width=4),
+                          fillcolor=ACTION_COLORS[cell["action"]], opacity=0.85, layer="below")
+            fig.add_annotation(
+                x=j + 0.5, y=-i - 0.5, showarrow=False, font=dict(color="white", size=15),
+                text=(f"<b>{cell['action'].replace(': ', ':<br>')}</b><br>"
+                      f"<span style='font-size:22px'>{pct(cell['lift'])}</span><br>"
+                      f"{cell['share']:.1%} of quote starts"),
+            )
+            xs.append(j + 0.5)
+            ys.append(-i - 0.5)
+            hover.append(f"{channel} × {device}: {cell['action']}<br>Throughput {cell['rate_c']:.2%} → "
+                         f"{cell['rate_v']:.2%}, {pct(cell['lift'])}<br>95% range {pct(cell['ci_low'])} to "
+                         f"{pct(cell['ci_high'])}")
+    fig.add_trace(go.Scatter(x=xs, y=ys, mode="markers", marker=dict(size=120, opacity=0),
+                             hovertext=hover, hoverinfo="text"))
+    deploy = actions[actions["action"] == "Deploy in stages"].index.tolist()
+    title = ("Only " + " and ".join(f"{c} × {d}" for c, d in deploy) + " passes the rule" if deploy
+             else "No group passes the rule")
+    fig.update_layout(
+        title=title, height=440, margin=dict(t=60, b=20, l=20, r=20), showlegend=False,
+        xaxis=dict(range=[0, 2], tickvals=[0.5, 1.5], ticktext=devices, side="top", showgrid=False, zeroline=False),
+        yaxis=dict(range=[-2, 0], tickvals=[-0.5, -1.5], ticktext=channels, showgrid=False, zeroline=False),
+        plot_bgcolor="white",
+    )
+    return fig
+
+
+def deploy_tab(data: pd.DataFrame) -> None:
+    actions = deploy_actions(data)
+    target_rows = actions[actions["action"] == "Deploy in stages"]
+    channel, device = target_rows.index[0]
+    target = segment(data, channel, device)
+    proj, everyone = project_targeted(data, channel, device), project_everyone(data)
+    money_t = target_money(target)
+
+    st.subheader(f"Deploy the Variant to {channel} × {device} only, in stages, with a holdout: "
+                 "it roughly doubles the national gain.")
+    st.caption("Q5: Based on your analysis, where would you recommend the Variant should be deployed?")
+
+    col1, col2, col3, col4 = st.columns(4)
+    with col1, st.container(border=True, height="stretch"):
+        st.metric(":material/rocket_launch: Extra binds/month, targeted", binds(proj["binds"]))
+        st.markdown(f"Range **{binds(proj['low'])} to {binds(proj['high'])}**, excludes zero. "
+                    f"vs {binds(everyone['binds'])} for everyone.")
+        st.caption(f"≈ {binds(round(proj['binds'] * 12, -2))}/year if it holds.")
+    with col2, st.container(border=True, height="stretch"):
+        st.metric(":material/payments: Cost per policy, targeted", pct(money_t["cpp_change"]))
+        st.markdown(f"{money(money_t['cpp_c'])} → {money(money_t['cpp_v'])}: much cheaper to win.")
+    with col3, st.container(border=True, height="stretch"):
+        st.metric(":material/receipt_long: Premium per policy, targeted", pct(money_t["ppp_change"]))
+        st.markdown(f"{money(money_t['ppp_c'])} → {money(money_t['ppp_v'])}, lower in "
+                    f"{money_t['states_lower']} of {money_t['states']} states.")
+        badge("Watch", "Smaller policies: watch")
+    with col4, st.container(border=True, height="stretch"):
+        st.metric(":material/attach_money: Net premium over the test", money_m(money_t["net_premium"], 2))
+        st.markdown(f"Premium per quote start **{pct(money_t['pqs_change'])}**: more binds outweigh smaller "
+                    f"policies. Extra policies alone: {money_m(money_t['extra_policies_premium'], 2)}.")
+
+    left, right = st.columns(2)
+    with left:
+        st.plotly_chart(action_grid(actions), width="stretch")
+        with st.container(horizontal=True):
+            for action in ACTION_COLORS:
+                badge(action)
+        st.caption("Rule fixed before looking: deploy only where **both** channel and device won in 2 · Segments. "
+                   "The cell lifts support the choice, they don't make it.")
+    with right:
+        order = [(channel, device)] + [i for i in actions.sort_values("lift", ascending=False).index
+                                       if i != (channel, device)]
+        cells = {i: extra_binds(segment(data, *i)) for i in order}
+        total = sum(c["extra"] for c in cells.values())
+        pooled = extra_binds(data)
+        fig = go.Figure(go.Waterfall(
+            x=[f"{c} × {d}" for c, d in order] + ["Sum of the four groups"],
+            measure=["relative"] * len(order) + ["total"],
+            y=[cells[i]["extra"] for i in order] + [0],
+            text=[binds(cells[i]["extra"]) for i in order] + [binds(total)],
+            textposition="outside",
+            customdata=[f"95% range {binds(cells[i]['low'])} to {binds(cells[i]['high'])}" for i in order]
+                       + [f"Whole test pooled: {binds(pooled['extra'])}"],
+            hovertemplate="%{x}: %{text} binds<br>%{customdata}<extra></extra>",
+            increasing=dict(marker_color=COLORS["Win"]), decreasing=dict(marker_color=COLORS["Lose"]),
+            totals=dict(marker_color=COLORS["Variant"]), connector=dict(line=dict(color="#BBBBBB")),
+        ))
+        worst = min(order, key=lambda i: cells[i]["extra"])
+        fig.update_layout(
+            title=(f"Targeting keeps the {binds(cells[(channel, device)]['extra'])} and avoids the "
+                   f"{binds(cells[worst]['extra'])}"),
+            yaxis_title="Extra binds over the test (Variant arm)", height=440,
+            margin=dict(t=60, b=20), showlegend=False,
+        )
+        st.plotly_chart(fig, width="stretch")
+        st.caption(
+            f"Extra binds = Variant binds − what Control's throughput would have given. "
+            f"The whole test pooled gives {binds(pooled['extra'])} ({binds(pooled['low'])} to "
+            f"{binds(pooled['high'])}); the {abs(pooled['extra'] - total):.0f}-bind gap from the sum is the "
+            "uneven split."
+        )
+
+    st.markdown(
+        ":material/stairs: **How we'd roll out:** start in the 10 test states, all tiers, with a holdout on Control; "
+        "add other states in waves only if the holdout confirms the lift. Holdout size and success rule: "
+        "6 · Next steps."
+    )
+
+    gaps = tier_mix_gap(data)
+    tiers = two_way(data, "Tier", "Device").set_index(["Tier", "Device"])
+    green = tiers.loc[("Green", device)]
+    t_lift = actions.loc[(channel, device), "lift"]
+    with st.expander("Caveats & evidence", icon=":material/info:"):
+        st.markdown(
+            f"- **Provisional:** the split was uneven beyond luck, and the Variant got {gaps['Red']:+.1f} pts more "
+            "Red-tier traffic. Neither was adjusted for.\n"
+            f"- **Winner's curse:** we picked the best group, so {pct(t_lift)} (and {binds(proj['binds'])}/month) "
+            "is probably too high. Treat the projection as optimistic.\n"
+            f"- **Two borrowed assumptions:** the national segment share ({proj['share']:.1%}) and its baseline "
+            f"throughput ({proj['baseline_rate']:.2%}) both come from the test.\n"
+            "- **Segments were analysed in earlier work** before our rules were set; the Channel × Device cells are "
+            "descriptive only.\n"
+            "- **Test population ≠ country:** 10 higher-risk states, Aggregator and Search only. The range covers "
+            "chance in the test only.\n"
+            f"- **Green tier looks weaker:** Green × {device} {pct(green['lift'])} (range {pct(green['ci_low'])} to "
+            f"{pct(green['ci_high'])}, includes zero). No tier difference was found, so Green stays in, but watch it.\n"
+            f"- **Smaller policies:** premium per policy {pct(money_t['ppp_change'])}. Outweighed by more binds, "
+            "but premium isn't profit: no claims data, and the routed customers are higher-risk.\n"
+            "- **4 · Scale or pull's dollar line overstates slightly:** extra binds × premium per policy misses the "
+            "smaller premium on binds we'd have had anyway.\n"
+            "- **Novelty effect:** the yearly number assumes the effect holds all year."
+        )
+
+
 # ---------------------------------------------------------------- page
 def main() -> None:
     st.set_page_config(
@@ -1137,7 +1342,9 @@ def main() -> None:
         national_tab(data)
     with tabs[5]:
         scale_tab(data)
-    for tab in tabs[6:]:
+    with tabs[6]:
+        deploy_tab(data)
+    for tab in tabs[7:]:
         with tab:
             st.info("Coming next.", icon=":material/construction:")
 

@@ -377,3 +377,62 @@ def test_page_scale_views_run():
     for view in ["Cost per policy", "Premium per policy", "Throughput"]:
         at.button_group(key="scale_metric").set_value(view).run()
         assert not at.exception, view
+
+
+# ---------------------------------------------------------------- tab 5 · Deploy (Q5)
+def test_deploy_actions(data):
+    """Q5, 5.1: the rule per Channel x Device cell, with shares of quote starts."""
+    a = app.deploy_actions(data)
+    assert a["action"].to_dict() == {
+        ("Aggregator", "Desktop"): "Keep Control: no proven benefit",
+        ("Aggregator", "Mobile"): "Deploy in stages",
+        ("Search", "Desktop"): "Keep Control: harm",
+        ("Search", "Mobile"): "Test further",
+    }
+    assert {k: pct(v) for k, v in a["share"].items()} == {
+        ("Aggregator", "Desktop"): 28.9, ("Aggregator", "Mobile"): 35.6,
+        ("Search", "Desktop"): 19.9, ("Search", "Mobile"): 15.6}
+
+
+def test_extra_binds_in_test(data):
+    """Q5, 5.2: extra binds over the test, with ranges."""
+    def r(df):
+        e = app.extra_binds(df)
+        return round(e["extra"]), round(e["low"]), round(e["high"])
+
+    is_target = (data["Channel"] == "Aggregator") & (data["Device"] == "Mobile")
+    assert r(data) == (124, -51, 307)
+    assert r(data[is_target]) == (267, 162, 379)
+    assert r(data[~is_target]) == (-150, -289, -4)
+    assert r(app.segment(data, "Aggregator", "Desktop")) == (-32, -119, 62)
+    assert r(app.segment(data, "Search", "Mobile")) == (78, 2, 162)
+    assert r(app.segment(data, "Search", "Desktop")) == (-196, -270, -115)
+
+
+def test_target_money(data):
+    """Q5, 5.3: CPP −17.39%, PPP −5.88% (9 of 10 states), premium per quote start +15.53%, net $864,805."""
+    t = app.target_money(app.segment(data, "Aggregator", "Mobile"))
+    assert (round(t["cpp_c"], 2), round(t["cpp_v"], 2), pct(t["cpp_change"], 2)) == (1763.46, 1456.84, -17.39)
+    assert (round(t["ppp_c"], 2), round(t["ppp_v"], 2), pct(t["ppp_change"], 2)) == (4749.42, 4470.27, -5.88)
+    assert (round(t["pqs_c"], 2), round(t["pqs_v"], 2), pct(t["pqs_change"], 2)) == (139.81, 161.52, 15.53)
+    assert (round(t["net_premium"]), round(t["extra_policies_premium"])) == (864805, 1192062)
+    assert (t["states_lower"], t["states"]) == (9, 10)
+
+
+def test_targeted_yearly(data):
+    """Q5, 5.4: +11,710 binds/year (+7,116 to +16,666) if the effect holds."""
+    proj = app.project_targeted(data)
+    assert (round(proj["binds"] * 12), round(proj["low"] * 12), round(proj["high"] * 12)) == (11710, 7116, 16666)
+
+
+def test_page_shows_deploy_numbers():
+    """The Q5 cards show the targeted numbers."""
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    assert not at.exception
+    shown = {m.label: m.value for m in at.metric}
+    assert shown[":material/rocket_launch: Extra binds/month, targeted"] == "+976"
+    assert shown[":material/payments: Cost per policy, targeted"] == "−17.4%"
+    assert shown[":material/receipt_long: Premium per policy, targeted"] == "−5.9%"
+    assert shown[":material/attach_money: Net premium over the test"] == "+$0.86M"
