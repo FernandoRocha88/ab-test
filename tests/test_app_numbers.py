@@ -436,3 +436,38 @@ def test_page_shows_deploy_numbers():
     assert shown[":material/payments: Cost per policy, targeted"] == "−17.4%"
     assert shown[":material/receipt_long: Premium per policy, targeted"] == "−5.9%"
     assert shown[":material/attach_money: Net premium over the test"] == "+$0.86M"
+
+
+# ---------------------------------------------------------------- tab 6 · Next steps (Q6)
+def test_holdout_sizes(data):
+    """Q6, 6.3: Control 2.94%, target +11.4%; 10/20/30/50% holdouts need 222,300/125,000/95,300/80,000."""
+    sizes = app.holdout_sizes(data)
+    assert (pct(sizes["rate_c"], 2), pct(sizes["observed"]), pct(sizes["target"])) == (2.94, 22.7, 11.4)
+    assert sizes["test_size"] == 80354
+    t = sizes["table"]
+    assert t["needed"].tolist() == [222300, 125000, 95300, 80000]
+    assert t["on_control"].tolist() == [22200, 25000, 28600, 40000]
+    assert t["times_test"].tolist() == [2.8, 1.6, 1.2, 1.0]
+
+
+def test_next_steps_figures(data):
+    """Q6, 6.2: the two re-test leads, Desktop Bind Complete −11.4% and Search × Mobile +10.6% (+0.3, +21.9)."""
+    assert pct(app.lift(data[data["Device"] == "Desktop"], "Binds", "Bind_Starts")["lift"]) == -11.4
+    sm = app.lift(app.segment(data, "Search", "Mobile"))
+    assert (pct(sm["lift"]), pct(sm["ci_low"]), pct(sm["ci_high"])) == (10.6, 0.3, 21.9)
+
+
+def test_page_holdout_selector():
+    """The holdout card follows the selector; every tab is live (no placeholders)."""
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    assert not at.exception
+    assert not at.info
+    shown = {m.label: m.value for m in at.metric}
+    assert shown[":material/shield: With a 20% holdout"] == "125,000 quote starts"
+    for share, value in [("10%", "222,300"), ("30%", "95,300"), ("50%", "80,000")]:
+        at.button_group(key="holdout_share").set_value(share).run()
+        assert not at.exception, share
+        shown = {m.label: m.value for m in at.metric}
+        assert shown[f":material/shield: With a {share} holdout"] == f"{value} quote starts"

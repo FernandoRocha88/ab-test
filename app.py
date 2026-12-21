@@ -47,6 +47,7 @@ BADGE = {
     "Keep Control: no proven benefit": ("gray", ":material/pause_circle:"),
     "Keep Control: harm": ("red", ":material/block:"),
     "Watch": ("orange", ":material/visibility:"),
+    "Expand in waves": ("green", ":material/open_in_full:"),
 }
 
 
@@ -1299,6 +1300,140 @@ def deploy_tab(data: pd.DataFrame) -> None:
         )
 
 
+# ---------------------------------------------------------------- tab 6 · Next steps (Q6)
+HOLDOUT_SHARES = [0.10, 0.20, 0.30, 0.50]
+HOLDOUT_CHOICE = 0.20  # chosen holdout (Q6-5)
+
+
+def holdout_sizes(df: pd.DataFrame, channel: str = "Aggregator", device: str = "Mobile") -> dict:
+    """Quote starts a holdout needs to confirm half the observed lift (Q6, 6.3).
+
+    Same formula as the Step 0 MDE (80% power, 5% two-sided), solved for the total quote starts.
+    """
+    z = stats.norm.ppf(0.975) + stats.norm.ppf(0.80)
+    group = segment(df, channel, device)
+    r = lift(group)
+    target = r["lift"] / 2  # half the observed lift: winner's curse (Q5-8)
+    gap = r["rate_c"] * target
+    test_size = group["Quote_Starts"].sum()
+    rows = []
+    for h in HOLDOUT_SHARES:
+        needed = z ** 2 * r["rate_c"] * (1 - r["rate_c"]) * (1 / h + 1 / (1 - h)) / gap ** 2
+        rows.append({"share": h, "needed": round(needed, -2), "on_control": round(h * needed, -2),
+                     "times_test": round(needed / test_size, 1)})
+    return {"rate_c": r["rate_c"], "observed": r["lift"], "target": target, "test_size": test_size,
+            "table": pd.DataFrame(rows).set_index("share")}
+
+
+def next_steps_tab(data: pd.DataFrame) -> None:
+    clicks, starts = split_total(data, "Clicks"), split_total(data, "Quote_Starts")
+    clicks_g, starts_g = split_groups(data, "Clicks"), split_groups(data, "Quote_Starts")
+    desktop_bc = lift(data[data["Device"] == "Desktop"], "Binds", "Bind_Starts")
+    search_mobile = lift(segment(data, "Search", "Mobile"))
+    sizes = holdout_sizes(data)
+    chosen = sizes["table"].loc[HOLDOUT_CHOICE]
+
+    st.subheader("Three next steps, in order: find why the split was uneven, roll out to Aggregator × Mobile "
+                 f"with a {HOLDOUT_CHOICE:.0%} holdout, and check the split daily in every test.")
+    st.caption("Q6: What other recommendations would you make?")
+
+    steps = [
+        (":material/search:", "1 · Find the split cause and re-test",
+         f"Clicks split {clicks['share']:.2%} with {int(clicks_g['uneven'].sum())} of {len(clicks_g)} groups "
+         f"uneven; quote starts looked even ({starts['share']:.2%}) but {int(starts_g['uneven'].sum())} of "
+         f"{len(starts_g)} groups were uneven, by up to {(starts_g['share'] - 0.5).abs().max() * 100:.1f} pts.",
+         "Ask the test team where people were assigned, whether tracking matched in both versions, and how bots "
+         f"were filtered. Then re-test with a clean split, checking Desktop Bind Complete "
+         f"({pct(desktop_bc['lift'])}) and Search × Mobile ({pct(search_mobile['lift'])}).",
+         "The split is even, on the totals and inside each group, and those two results are explained."),
+        (":material/shield:", f"2 · {HOLDOUT_CHOICE:.0%} holdout on Aggregator × Mobile",
+         f"We picked the best group, so its {pct(sizes['observed'])} is probably too high (winner's curse).",
+         f"Keep {HOLDOUT_CHOICE:.0%} on Control, sized to confirm half the lift ({pct(sizes['target'])} on "
+         f"{sizes['rate_c']:.2%} throughput): about {chosen['needed']:,.0f} quote starts, "
+         f"{chosen['times_test']:.1f}× the test.",
+         "The success rule below, fixed before the holdout starts."),
+        (":material/monitoring:", "3 · Daily split check in every test",
+         "This test's split problem was only found after it ended, so every result is provisional.",
+         "Every day, check the split on clicks and quote starts, on the totals and inside each group "
+         "(p < 0.001). Act on flags that repeat or hit many groups at once: 80 checks a day give about "
+         "2 flags a month by luck.",
+         "Split problems are caught within days, while they can still be fixed. First use: the holdout."),
+    ]
+    cols = st.columns(3)
+    for col, (icon, title, why, what, know) in zip(cols, steps):
+        with col, st.container(border=True, height="stretch"):
+            st.markdown(f"#### {icon} {title}")
+            st.markdown(f"**Why:** {why}")
+            st.markdown(f"**What:** {what}")
+            st.markdown(f"**How we'd know:** {know}")
+    st.caption(":material/low_priority: Why this order: the holdout uses the same system that assigned people to "
+               "Control or Variant, so we make sure it works first.")
+
+    st.space()
+    left, right = st.columns([3, 2])
+    table = sizes["table"]
+    with left:
+        options = [f"{h:.0%}" for h in table.index]
+        pick = st.segmented_control("Holdout share", options, default=f"{HOLDOUT_CHOICE:.0%}",
+                                    key="holdout_share") or f"{HOLDOUT_CHOICE:.0%}"
+        picked = table.index[options.index(pick)]
+        fig = go.Figure(go.Bar(
+            x=options, y=table["times_test"],
+            marker_color=[COLORS["Variant"] if h == picked else COLORS["Control"] for h in table.index],
+            text=[f"{v:.1f}×" for v in table["times_test"]], textposition="outside",
+            customdata=np.stack([table["needed"], table["on_control"], 1 - table.index.to_numpy()], axis=-1),
+            hovertemplate="%{x} holdout: %{customdata[0]:,.0f} quote starts (%{customdata[1]:,.0f} on Control)"
+                          "<br>%{customdata[2]:.0%} get the Variant<extra></extra>",
+        ))
+        fig.add_hline(y=1, line_dash="dot", line_color="black", annotation_text="Length of the original test",
+                      annotation_position="top right")
+        row = table.loc[picked]
+        fig.update_layout(
+            title=f"{picked:.0%} holdout: {1 - picked:.0%} get the Variant, answer in ~{row['times_test']:.1f}× the test",
+            xaxis_title="Share kept on Control", yaxis_title="× the original test's length",
+            yaxis=dict(range=[0, table["times_test"].max() * 1.2]), height=400, margin=dict(t=60, b=20),
+            showlegend=False,
+        )
+        st.plotly_chart(fig, width="stretch")
+        st.caption(f"A smaller holdout gives more customers the Variant but takes longer to read. Sized to confirm "
+                   f"{pct(sizes['target'])} with 80% power. No dates in the data, so length is relative to the test "
+                   "(if traffic stays the same).")
+    with right:
+        with st.container(border=True):
+            st.metric(f":material/shield: With a {picked:.0%} holdout", f"{row['needed']:,.0f} quote starts",
+                      f"{row['times_test']:.1f}× the test", delta_color="off", delta_arrow="off")
+            st.caption(f"{row['on_control']:,.0f} on Control · {1 - picked:.0%} of customers get the Variant")
+        with st.container(border=True):
+            st.markdown("##### :material/gavel: Success rule, fixed before the holdout runs")
+            rules = [("Win", "Range above 0", "Expand in waves"),
+                     ("Lose", "Range below 0", "Pull"),
+                     ("Inconclusive", f"Range includes 0 at ~{chosen['needed']:,.0f} quote starts", "Pull")]
+            for verdict, when, action in rules:
+                c1, c2, c3 = st.columns([1.2, 1.8, 1.4], vertical_alignment="center")
+                with c1:
+                    badge(verdict)
+                c2.markdown(when)
+                with c3:
+                    badge(action)
+            st.caption(f"{pct(sizes['target'])} is for sizing, not the bar to pass: a Win only needs the range "
+                       "above 0.")
+
+    gaps = tier_mix_gap(data)
+    with st.expander("Caveats & evidence", icon=":material/info:"):
+        st.markdown(
+            f"- **Provisional throughout:** the split was uneven beyond luck, and the Variant got {gaps['Red']:+.1f} "
+            "pts more Red-tier traffic. Step 1 exists because of this.\n"
+            "- **The data can't say why the split was uneven:** the three questions need the test team.\n"
+            "- **No dates:** we can't say which day a daily check would have flagged this test, or how many weeks "
+            f"the holdout needs; its length is given as {chosen['times_test']:.1f}× the original test.\n"
+            f"- **Winner's curse:** {pct(sizes['observed'])} is probably too high, which is why the holdout is sized "
+            "for half of it.\n"
+            "- **Segments were analysed in earlier work** before our rules were set, so Search × Mobile is a lead "
+            "for the re-test, not a finding.\n"
+            "- **Test population ≠ country:** 10 higher-risk states, Aggregator and Search traffic only."
+        )
+
+
 # ---------------------------------------------------------------- page
 def main() -> None:
     st.set_page_config(
@@ -1344,9 +1479,8 @@ def main() -> None:
         scale_tab(data)
     with tabs[6]:
         deploy_tab(data)
-    for tab in tabs[7:]:
-        with tab:
-            st.info("Coming next.", icon=":material/construction:")
+    with tabs[7]:
+        next_steps_tab(data)
 
 
 if __name__ == "__main__":
