@@ -46,9 +46,10 @@ def load_data() -> pd.DataFrame:
 
 
 def lift(df: pd.DataFrame, num: str = "Binds", den: str = "Quote_Starts") -> dict:
-    """Relative lift of num/den, Variant vs Control, with 95% CI and p-value (log of the ratio).
+    """Relative lift of num/den, Variant vs Control, with 95% CI (log of the ratio) and two p-values.
 
     Same method as throughput_lift in notebooks/q2_segments.ipynb. Counts are added up first.
+    "p" comes from the log of the ratio (used in Q2); "p_gap" from the gap in percentage points (used in Q1).
     """
     g = df.groupby("Variant")[[num, den]].sum()
     x_c, n_c = g.loc["Control", num], g.loc["Control", den]
@@ -63,6 +64,9 @@ def lift(df: pd.DataFrame, num: str = "Binds", den: str = "Quote_Starts") -> dic
         "ci_low": ratio * np.exp(-1.96 * se) - 1,
         "ci_high": ratio * np.exp(1.96 * se) - 1,
         "p": 2 * stats.norm.sf(abs(np.log(ratio) / se)),
+        "p_gap": 2 * stats.norm.sf(abs(
+            (rate_v - rate_c) / np.sqrt(rate_c * (1 - rate_c) / n_c + rate_v * (1 - rate_v) / n_v)
+        )),
     }
 
 
@@ -198,6 +202,31 @@ def segment_mdes(df: pd.DataFrame) -> pd.Series:
         for dim in ["Channel", "Tier", "Device"]
         for value, part in df.groupby(dim)
     })
+
+
+# ---------------------------------------------------------------- Q1 funnel
+STEP_RATES = {  # name -> (numerator, denominator), from the assessment's Digital Metrics
+    "Quote Complete": ("Quote_Completes", "Quote_Starts"),
+    "Bind Start": ("Bind_Starts", "Quote_Completes"),
+    "Bind Complete": ("Binds", "Bind_Starts"),
+    "Throughput": ("Binds", "Quote_Starts"),
+}
+Q1_ALPHA = 0.05
+Q1_SEGMENT_BAR = 0.05 / 12  # 12 segment tests: 4 segments x 3 steps (Q1-10)
+
+
+def funnel_table(df: pd.DataFrame) -> pd.DataFrame:
+    """One row per funnel rate: Control and Variant rates, lift with 95% CI, and p-value (pp gap), as in Q1."""
+    return pd.DataFrame({name: lift(df, num, den) for name, (num, den) in STEP_RATES.items()}).T.astype(float)
+
+
+def funnel_label(p_gap: float, lift_value: float, bar: float) -> str:
+    """Win/Lose below the bar; Hint between the bar and 0.05 (segments only); otherwise Inconclusive."""
+    if p_gap < bar:
+        return "Win" if lift_value > 0 else "Lose"
+    if p_gap < Q1_ALPHA:
+        return "Hint"
+    return "Inconclusive"
 
 
 def binds(x: float) -> str:
@@ -424,6 +453,120 @@ def trust_tab(data: pd.DataFrame) -> None:
         )
 
 
+def funnel_tab(data: pd.DataFrame) -> None:
+    st.subheader(
+        "Overall inconclusive. The lift is at Bind Start; the drop-off is at Bind Complete on Desktop, "
+        "hidden by Mobile."
+    )
+    st.caption(
+        "Q1: How did the test perform, control vs test? Breakout the results by key Digital metrics across "
+        "the funnel. Where is the lift/drop-off happening in the funnel?"
+    )
+
+    overall = funnel_table(data)
+    tp, bs = overall.loc["Throughput"], overall.loc["Bind Start"]
+    bc_mobile = funnel_table(data[data["Device"] == "Mobile"]).loc["Bind Complete"]
+    bc_desktop = funnel_table(data[data["Device"] == "Desktop"]).loc["Bind Complete"]
+
+    col1, col2, col3 = st.columns(3)
+    with col1, st.container(border=True, height="stretch"):
+        st.metric(":material/conversion_path: Throughput (binds ÷ quote starts)",
+                  f"{tp['rate_v']:.2%}", f"{pct(tp['lift'])} vs {tp['rate_c']:.2%}")
+        badge(funnel_label(tp["p_gap"], tp["lift"], Q1_ALPHA))
+        st.caption("The deciding measure: could still be luck.")
+    with col2, st.container(border=True, height="stretch"):
+        st.metric(":material/shopping_cart: Bind Start Rate",
+                  f"{bs['rate_v']:.1%}", f"{pct(bs['lift'], 2)} vs {bs['rate_c']:.1%}")
+        badge(funnel_label(bs["p_gap"], bs["lift"], Q1_ALPHA))
+        st.caption("Real, but not yet shown to turn into more policies.")
+    with col3, st.container(border=True, height="stretch"):
+        st.metric(":material/devices: Bind Complete Rate, by device",
+                  f"Mobile {pct(bc_mobile['lift'])} · Desktop {pct(bc_desktop['lift'])}")
+        st.badge("Opposite effects", color="violet", icon=":material/swap_vert:")
+        st.caption("Both beyond luck; they cancel out in the overall rate.")
+
+    st.markdown("")
+    choice = st.segmented_control(
+        "Show the funnel for", ["Overall", "Mobile", "Desktop", "Aggregator", "Search"],
+        default="Overall", key="funnel_segment",
+    ) or "Overall"
+    if choice == "Overall":
+        table, bar = overall, Q1_ALPHA
+    else:
+        dim = "Device" if choice in ("Mobile", "Desktop") else "Channel"
+        table, bar = funnel_table(data[data[dim] == choice]).drop("Throughput"), Q1_SEGMENT_BAR
+    table = table.copy()
+    table["label"] = [funnel_label(p, l, bar) for p, l in zip(table["p_gap"], table["lift"])]
+    steps = [s if s != "Throughput" else "Whole funnel (throughput)" for s in table.index]
+
+    col_a, col_b = st.columns(2)
+    with col_a:
+        fig = go.Figure()
+        for arm, col in [("Control", "rate_c"), ("Variant", "rate_v")]:
+            fig.add_trace(go.Bar(
+                name=arm, x=steps, y=table[col] * 100, marker_color=COLORS[arm],
+                text=[f"{v:.1f}%" if v >= 0.1 else f"{v:.2f}%" for v in table[col]],
+                textposition="outside",
+                hovertemplate=f"{arm}<br>%{{x}}: %{{y:.2f}}%<extra></extra>",
+            ))
+        fig.update_layout(
+            title=f"Step rates, Control vs Variant ({choice})",
+            yaxis=dict(title="Rate (% of the step before)", ticksuffix="%",
+                       range=[0, table[["rate_c", "rate_v"]].to_numpy().max() * 100 * 1.15]),
+            barmode="group", height=420, margin=dict(t=60, b=20),
+            legend=dict(orientation="h", y=1.02, x=1, xanchor="right", yanchor="bottom"),
+        )
+        st.plotly_chart(fig, width="stretch")
+
+    with col_b:
+        clear = table[table["label"].isin(["Win", "Lose"])]
+        if clear.empty:
+            title = f"{choice}: no step changes beyond luck"
+        else:
+            title = f"{choice}: " + " · ".join(
+                f"{'Whole funnel' if s == 'Throughput' else s} {'rises' if r['lift'] > 0 else 'falls'} "
+                f"{pct(r['lift'])}" for s, r in clear.iterrows()
+            )
+        fig = go.Figure(go.Scatter(
+            x=steps, y=table["lift"] * 100, mode="markers",
+            marker=dict(size=14, color=[COLORS[lab] for lab in table["label"]]),
+            error_y=dict(type="data", symmetric=False,
+                         array=(table["ci_high"] - table["lift"]) * 100,
+                         arrayminus=(table["lift"] - table["ci_low"]) * 100, thickness=2, width=10),
+            customdata=np.stack([table["label"], table["ci_low"] * 100, table["ci_high"] * 100,
+                                 table["p_gap"]], axis=1),
+            hovertemplate="%{x}: %{y:+.1f}%<br>95% range %{customdata[1]:+.1f}% to %{customdata[2]:+.1f}%"
+                          "<br>p = %{customdata[3]:.4f} · %{customdata[0]}<extra></extra>",
+        ))
+        fig.add_hline(y=0, line_dash="dash", line_color="black")
+        fig.update_layout(
+            title=title, yaxis=dict(title="Lift, Variant vs Control (95% range)", ticksuffix="%"),
+            height=420, margin=dict(t=60, b=20), showlegend=False,
+        )
+        st.plotly_chart(fig, width="stretch")
+
+    bar_text = "p < 0.05" if choice == "Overall" else "p < 0.004 (strict bar for 12 segment tests); 0.004–0.05 is a Hint"
+    st.caption(
+        f":green[●] Win · :red[●] Lose · :orange[●] Hint · :gray[●] Inconclusive. Beyond luck at {bar_text}."
+        + ("" if choice == "Overall" else " Throughput by segment: see **2 · Segments**.")
+    )
+
+    per_click = lift(data, "Binds", "Clicks")
+    product = (1 + overall.loc[["Quote Complete", "Bind Start", "Bind Complete"], "lift"]).prod()
+    with st.expander("Caveats & evidence", icon=":material/info:"):
+        st.markdown(
+            "- **Provisional:** the split was uneven beyond luck (see 0 · Trust).\n"
+            f"- **Inconclusive isn't \"no effect\":** the test could only reliably detect ~{mde(data):.0%}; "
+            f"a real {pct(tp['lift'])} gain may be hidden.\n"
+            "- **Bind Start is a signal, not a win:** we can't yet show it turns into more policies.\n"
+            "- **Segments use a strict bar** (12 tests), and they're smaller, so their ranges are wider.\n"
+            f"- **Side check, binds per click:** {pct(per_click['lift'])} "
+            f"({pct(per_click['ci_low'])} to {pct(per_click['ci_high'])}), the same inconclusive story.\n"
+            f"- **The steps add up:** the three step changes multiply back to the throughput change "
+            f"({product:.4f} = 1 {pct(tp['lift'])})."
+        )
+
+
 # ---------------------------------------------------------------- page
 def main() -> None:
     st.set_page_config(
@@ -459,7 +602,9 @@ def main() -> None:
         summary_tab(data)
     with tabs[1]:
         trust_tab(data)
-    for tab in tabs[2:]:
+    with tabs[2]:
+        funnel_tab(data)
+    for tab in tabs[3:]:
         with tab:
             st.info("Coming next.", icon=":material/construction:")
 

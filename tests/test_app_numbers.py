@@ -142,3 +142,79 @@ def test_page_shows_trust_numbers():
     assert shown[":material/database: Data checks"] == "4 / 4 pass"
     assert shown[":material/ads_click: Variant share of clicks"] == "49.75%"
     assert shown[":material/request_quote: Variant share of quote starts"] == "49.99%"
+
+
+# ------------------------------------------------------------ Q1 funnel tab
+def test_funnel_overall(data):
+    """Q1, 1.2–1.4: rates, lifts with CIs and p-values (pp gap) for the four metrics."""
+    t = app.funnel_table(data)
+    expected = {  # rate C %, rate V %, lift %, CI low %, CI high %, p
+        "Quote Complete": (64.28, 64.02, -0.40, -1.02, 0.21, 0.1984),
+        "Bind Start": (29.72, 30.83, 3.75, 2.14, 5.39, 0.0000),
+        "Bind Complete": (19.18, 19.12, -0.32, -4.08, 3.59, 0.8693),
+        "Throughput": (3.66, 3.77, 3.00, -1.23, 7.42, 0.1676),
+    }
+    for step, (rc, rv, lf, lo, hi, p) in expected.items():
+        r = t.loc[step]
+        assert (pct(r["rate_c"], 2), pct(r["rate_v"], 2)) == (rc, rv), step
+        assert (pct(r["lift"], 2), pct(r["ci_low"], 2), pct(r["ci_high"], 2)) == (lf, lo, hi), step
+        assert round(r["p_gap"], 4) == p, step
+
+
+def test_funnel_overall_labels(data):
+    """Q1, 1.6: throughput inconclusive; Bind Start the only real change."""
+    t = app.funnel_table(data)
+    labels = {s: app.funnel_label(r["p_gap"], r["lift"], app.Q1_ALPHA) for s, r in t.iterrows()}
+    assert labels == {"Quote Complete": "Inconclusive", "Bind Start": "Win",
+                      "Bind Complete": "Inconclusive", "Throughput": "Inconclusive"}
+
+
+def test_funnel_steps_multiply_to_throughput(data):
+    """Q1, 1.5: 0.9960 × 1.0375 × 0.9968 = 1.0300."""
+    t = app.funnel_table(data)
+    product = (1 + t.loc[["Quote Complete", "Bind Start", "Bind Complete"], "lift"]).prod()
+    assert product == pytest.approx(1 + t.loc["Throughput", "lift"])
+    assert round(product, 4) == 1.0300
+
+
+def test_funnel_segments(data):
+    """Q1, 1.8: the five results that clear the 0.05/12 bar."""
+    findings = {}
+    for dim in ["Device", "Channel"]:
+        for seg, part in data.groupby(dim):
+            t = app.funnel_table(part).drop("Throughput")
+            for step, r in t.iterrows():
+                label = app.funnel_label(r["p_gap"], r["lift"], app.Q1_SEGMENT_BAR)
+                if label in ("Win", "Lose"):
+                    findings[(seg, step)] = (pct(r["lift"], 2), label)
+    assert findings == {
+        ("Desktop", "Bind Complete"): (-11.37, "Lose"),
+        ("Mobile", "Bind Start"): (5.55, "Win"),
+        ("Mobile", "Bind Complete"): (12.11, "Win"),
+        ("Aggregator", "Bind Start"): (6.71, "Win"),
+        ("Search", "Quote Complete"): (-1.60, "Lose"),
+    }
+    search_qc = app.funnel_table(data[data["Channel"] == "Search"]).loc["Quote Complete"]
+    assert round(search_qc["p_gap"], 4) == 0.0008
+
+
+def test_binds_per_click(data):
+    """Q1, 1.7: binds per click +3.98% (−0.34% to +8.50%), p ≈ 0.0717."""
+    r = app.lift(data, "Binds", "Clicks")
+    assert (pct(r["lift"], 2), pct(r["ci_low"], 2), pct(r["ci_high"], 2)) == (3.98, -0.34, 8.50)
+    assert round(r["p_gap"], 4) == 0.0717
+
+
+def test_page_shows_funnel_and_selector_works():
+    """The Q1 cards show the expected values, and every segment view runs."""
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    assert not at.exception
+    shown = {m.label: m.value for m in at.metric}
+    assert shown[":material/conversion_path: Throughput (binds ÷ quote starts)"] == "3.77%"
+    assert shown[":material/shopping_cart: Bind Start Rate"] == "30.8%"
+    assert shown[":material/devices: Bind Complete Rate, by device"] == "Mobile +12.1% · Desktop −11.4%"
+    for seg in ["Mobile", "Desktop", "Aggregator", "Search", "Overall"]:
+        at.button_group(key="funnel_segment").set_value(seg).run()
+        assert not at.exception, seg
